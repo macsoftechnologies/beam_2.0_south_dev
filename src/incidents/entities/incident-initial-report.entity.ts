@@ -81,6 +81,9 @@ export class IncidentInitialReport {
   @Column({ name: 'easy_code', type: 'varchar', length: 100, nullable: true })
   easyCode?: string;
 
+  @Column({ name: 'description', type: 'text', nullable: true })
+  description?: string;
+
   @Column({ name: 'initial_root_cause', type: 'text', nullable: true })
   initialRootCause?: string;
 

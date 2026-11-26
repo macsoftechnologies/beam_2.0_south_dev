@@ -224,6 +224,10 @@ export class CreateInitialReportDto {
 
   @IsString()
   @IsOptional()
+  description?: string;
+
+  @IsString()
+  @IsOptional()
   initialRootCause?: string;
 
   @IsString()

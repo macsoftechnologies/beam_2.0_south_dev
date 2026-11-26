@@ -148,6 +148,7 @@ export class IncidentsService implements OnModuleInit {
           \`injury_types\` JSON NULL,
           \`injury_other_text\` TEXT NULL,
           \`body_parts_injured\` JSON NULL,
+          \`description\` TEXT NULL,
           \`submitted_by\` VARCHAR(255) NULL,
           \`signature\` TEXT NULL,
           \`submitted_time\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -257,6 +258,7 @@ export class IncidentsService implements OnModuleInit {
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`categories\` JSON NULL`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`easy_code\` VARCHAR(100) NULL`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`anticipated_absence\` VARCHAR(255) NULL`,
+        `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`description\` TEXT NULL`,
       ];
 
       for (const q of alterQueries) {
@@ -872,6 +874,7 @@ export class IncidentsService implements OnModuleInit {
     initialReport.workerActivity = dto.workerActivity;
     initialReport.medicalTreatmentClass = dto.medicalTreatmentClass;
     if (dto.easyCode !== undefined) (initialReport as any).easyCode = dto.easyCode;
+    if (dto.description !== undefined) initialReport.description = dto.description;
     initialReport.initialRootCause = dto.initialRootCause;
     initialReport.environmentalConditions = dto.environmentalConditions;
     initialReport.equipmentInvolved = dto.equipmentInvolved;
