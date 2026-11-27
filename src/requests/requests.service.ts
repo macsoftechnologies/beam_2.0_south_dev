@@ -2386,62 +2386,57 @@ export class RequestsService implements OnModuleInit {
         const sig = providedInitials || providedConM || providedCoMM || providedConM1;
 
         if (sig !== '') {
-          const nextStatus = resolvedStatus || targetStatus || existing.requestStatus || '';
-          if (nextStatus === 'Opened' || targetStatus === 'Opened') {
+          const nextStatus = (resolvedStatus || targetStatus || existing.requestStatus || '').trim();
+          const nextStatusLower = nextStatus.toLowerCase();
+          const permitType = (existing.permitType || '').trim().toLowerCase();
+          const permitUnder = (existing.permitUnder || '').trim().toLowerCase();
+
+          if (nextStatusLower === 'opened') {
             ext.conMInitials1 = providedConM1 || sig;
             isExtUpdated = true;
-          }
-
-          const permitType = (existing.permitType || '').trim();
-          const permitUnder = (existing.permitUnder || '').trim();
-          const currentStatus = (existing.requestStatus || '').trim();
-
-          // Rule 1: Construction & Construction => ONLY ConM_initials (Direct approval)
-          if (permitType === 'Construction' && permitUnder === 'Construction') {
-            ext.conMInitials = providedConM || sig;
-            isExtUpdated = true;
-          }
-          // Rule 2: Commissioning & Commissioning => ONLY CoMM_initials (Direct approval)
-          else if (permitType === 'Commissioning' && permitUnder === 'Commissioning') {
-            ext.coMMInitials = providedCoMM || sig;
-            isExtUpdated = true;
-          }
-          // Rule 3: permit_under: Construction, permit_type: Commissioning
-          else if (permitUnder === 'Construction' && permitType === 'Commissioning') {
-            if (nextStatus === 'Pre-Approved' || currentStatus === 'Hold' || currentStatus === 'Pending') {
-              ext.conMInitials = providedConM || sig;
-              isExtUpdated = true;
-            } else if (nextStatus === 'Approved' || currentStatus === 'Pre-Approved') {
-              ext.coMMInitials = providedCoMM || sig;
-              isExtUpdated = true;
-            } else {
+          } else if (nextStatusLower === 'pre-approved' || nextStatusLower === 'approved') {
+            // Rule 1: Construction & Construction => ONLY ConM_initials (Direct approval)
+            if (permitType === 'construction' && permitUnder === 'construction') {
               ext.conMInitials = providedConM || sig;
               isExtUpdated = true;
             }
-          }
-          // Rule 4: permit_under: Commissioning, permit_type: Construction
-          else if (permitUnder === 'Commissioning' && permitType === 'Construction') {
-            if (nextStatus === 'Pre-Approved' || currentStatus === 'Hold' || currentStatus === 'Pending') {
-              ext.coMMInitials = providedCoMM || sig;
-              isExtUpdated = true;
-            } else if (nextStatus === 'Approved' || currentStatus === 'Pre-Approved') {
-              ext.conMInitials = providedConM || sig;
-              isExtUpdated = true;
-            } else {
+            // Rule 2: Commissioning & Commissioning => ONLY CoMM_initials (Direct approval)
+            else if (permitType === 'commissioning' && permitUnder === 'commissioning') {
               ext.coMMInitials = providedCoMM || sig;
               isExtUpdated = true;
             }
-          }
-          else {
-            if (providedConM) {
-              ext.conMInitials = providedConM;
-              isExtUpdated = true;
-            } else if (providedCoMM) {
-              ext.coMMInitials = providedCoMM;
-              isExtUpdated = true;
-            } else if (sig) {
-              ext.conMInitials = sig;
-              isExtUpdated = true;
+            // Rule 3: permit_under: Construction, permit_type: Commissioning
+            // Pre-Approved by C&Q (CoMM_initials), Final Approved by ConM (ConM_initials)
+            else if (permitUnder === 'construction' && permitType === 'commissioning') {
+              if (nextStatusLower === 'pre-approved') {
+                ext.coMMInitials = providedCoMM || sig;
+                isExtUpdated = true;
+              } else if (nextStatusLower === 'approved') {
+                ext.conMInitials = providedConM || sig;
+                isExtUpdated = true;
+              }
+            }
+            // Rule 4: permit_under: Commissioning, permit_type: Construction
+            // Pre-Approved by ConM (ConM_initials), Final Approved by C&Q (CoMM_initials)
+            else if (permitUnder === 'commissioning' && permitType === 'construction') {
+              if (nextStatusLower === 'pre-approved') {
+                ext.conMInitials = providedConM || sig;
+                isExtUpdated = true;
+              } else if (nextStatusLower === 'approved') {
+                ext.coMMInitials = providedCoMM || sig;
+                isExtUpdated = true;
+              }
+            } else {
+              if (providedConM) {
+                ext.conMInitials = providedConM;
+                isExtUpdated = true;
+              } else if (providedCoMM) {
+                ext.coMMInitials = providedCoMM;
+                isExtUpdated = true;
+              } else {
+                ext.conMInitials = sig;
+                isExtUpdated = true;
+              }
             }
           }
         }

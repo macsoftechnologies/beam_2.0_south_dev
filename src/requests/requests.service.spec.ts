@@ -1,4 +1,7 @@
 import { BadRequestException } from '@nestjs/common';
+jest.mock('../notifications/notifications.service', () => ({
+  NotificationsService: class {},
+}));
 import { RequestsService } from './requests.service';
 import { CreateRequestDto } from './dtos/create-request.dto';
 
@@ -620,6 +623,146 @@ describe('RequestsService - Validation and Zone Logic', () => {
           service['validateStatusTransitionAndRole'](mockRequest, 'rejected', 4), // C&Q
         ).resolves.not.toThrow();
       }
+    });
+  });
+
+  describe('updateStatus - ConM & C&Q Initials Mapping', () => {
+    let mockExtraMiscRepo: { findOne: jest.Mock; create: jest.Mock; save: jest.Mock };
+
+    beforeEach(() => {
+      mockExtraMiscRepo = {
+        findOne: jest.fn(),
+        create: jest.fn((data) => ({ ...data })),
+        save: jest.fn(async (data) => data),
+      };
+      (service as any).extraMiscRepo = mockExtraMiscRepo;
+      jest.spyOn(service as any, 'resolveUserScope').mockResolvedValue({ role: 'department' });
+      jest.spyOn(service as any, 'validateStatusTransitionAndRole').mockResolvedValue(undefined);
+      jest.spyOn(service as any, 'createLogs').mockResolvedValue(undefined);
+      jest.spyOn(service as any, 'evaluatePermitZoneStatusChange').mockResolvedValue({
+        isZoneStatusChanged: false,
+        currentStatusLabels: [],
+      });
+    });
+
+    it('should store Pre-Approved in coMMInitials and Approved in conMInitials (preserving coMMInitials) for Commissioning under Construction', async () => {
+      const extRecord: any = { requestId: 101, coMMInitials: null, conMInitials: null, conMInitials1: null };
+      mockExtraMiscRepo.findOne.mockResolvedValue(extRecord);
+
+      mockRequestRepo.findOne.mockResolvedValue({
+        id: 101,
+        permitNo: 'P-101',
+        requestStatus: 'Hold',
+        permitUnder: 'Construction',
+        permitType: 'Commissioning',
+      });
+
+      const preRes = await service.updateStatus({
+        id: '101',
+        Request_status: 'Pre-Approved',
+        userId: 4,
+        initials: 'CQ-INIT',
+      });
+      expect(preRes.successfulIds).toEqual([101]);
+      expect(extRecord.coMMInitials).toBe('CQ-INIT');
+      expect(extRecord.conMInitials).toBeNull();
+
+      mockRequestRepo.findOne.mockResolvedValue({
+        id: 101,
+        permitNo: 'P-101',
+        requestStatus: 'Pre-Approved',
+        permitUnder: 'Construction',
+        permitType: 'Commissioning',
+      });
+
+      const appRes = await service.updateStatus({
+        id: '101',
+        Request_status: 'Approved',
+        userId: 3,
+        initials: 'CONM-INIT',
+      });
+      expect(appRes.successfulIds).toEqual([101]);
+      expect(extRecord.conMInitials).toBe('CONM-INIT');
+      expect(extRecord.coMMInitials).toBe('CQ-INIT');
+
+      mockRequestRepo.findOne.mockResolvedValue({
+        id: 101,
+        permitNo: 'P-101',
+        requestStatus: 'Approved',
+        permitUnder: 'Construction',
+        permitType: 'Commissioning',
+      });
+
+      const openRes = await service.updateStatus({
+        id: '101',
+        Request_status: 'Opened',
+        userId: 3,
+        initials: 'OPEN-INIT',
+      });
+      expect(openRes.successfulIds).toEqual([101]);
+      expect(extRecord.conMInitials1).toBe('OPEN-INIT');
+      expect(extRecord.conMInitials).toBe('CONM-INIT');
+      expect(extRecord.coMMInitials).toBe('CQ-INIT');
+
+      mockRequestRepo.findOne.mockResolvedValue({
+        id: 101,
+        permitNo: 'P-101',
+        requestStatus: 'Opened',
+        permitUnder: 'Construction',
+        permitType: 'Commissioning',
+      });
+
+      const closeRes = await service.updateStatus({
+        id: '101',
+        Request_status: 'Closed',
+        userId: 3,
+        initials: 'CLOSE-INIT',
+      });
+      expect(closeRes.successfulIds).toEqual([101]);
+      expect(extRecord.conMInitials).toBe('CONM-INIT');
+      expect(extRecord.coMMInitials).toBe('CQ-INIT');
+      expect(extRecord.conMInitials1).toBe('OPEN-INIT');
+    });
+
+    it('should store Pre-Approved in conMInitials and Approved in coMMInitials (preserving conMInitials) for Construction under Commissioning', async () => {
+      const extRecord: any = { requestId: 102, coMMInitials: null, conMInitials: null, conMInitials1: null };
+      mockExtraMiscRepo.findOne.mockResolvedValue(extRecord);
+
+      mockRequestRepo.findOne.mockResolvedValue({
+        id: 102,
+        permitNo: 'P-102',
+        requestStatus: 'Hold',
+        permitUnder: 'Commissioning',
+        permitType: 'Construction',
+      });
+
+      const preRes = await service.updateStatus({
+        id: '102',
+        Request_status: 'Pre-Approved',
+        userId: 3,
+        initials: 'CONM-PRE',
+      });
+      expect(preRes.successfulIds).toEqual([102]);
+      expect(extRecord.conMInitials).toBe('CONM-PRE');
+      expect(extRecord.coMMInitials).toBeNull();
+
+      mockRequestRepo.findOne.mockResolvedValue({
+        id: 102,
+        permitNo: 'P-102',
+        requestStatus: 'Pre-Approved',
+        permitUnder: 'Commissioning',
+        permitType: 'Construction',
+      });
+
+      const appRes = await service.updateStatus({
+        id: '102',
+        Request_status: 'Approved',
+        userId: 4,
+        initials: 'CQ-FINAL',
+      });
+      expect(appRes.successfulIds).toEqual([102]);
+      expect(extRecord.coMMInitials).toBe('CQ-FINAL');
+      expect(extRecord.conMInitials).toBe('CONM-PRE');
     });
   });
 });
