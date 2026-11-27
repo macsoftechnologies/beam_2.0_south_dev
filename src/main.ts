@@ -7,6 +7,7 @@ import { join } from 'path';
 import * as express from 'express';
 import * as bodyParser from 'body-parser';
 import { setupSwagger } from './swagger/swagger.setup';
+import { UploadExceptionFilter } from './common/filters/upload-exception.filter';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -14,6 +15,7 @@ async function bootstrap() {
   const port = configService.get<number>('PORT') ?? 5200;
   app.enableCors({ origin: '*' });
   app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true, }),);
+  app.useGlobalFilters(new UploadExceptionFilter());
   app.enableCors();
   app.use('/subcontractors', express.static(join(process.cwd(), './uploads/subcontractors'), { redirect: false }));
   app.use('/signatures', express.static(join(process.cwd(), './uploads/signatures'), { redirect: false }));
