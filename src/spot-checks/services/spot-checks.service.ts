@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, ForbiddenException, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Like } from 'typeorm';
+import { Repository, Like, Brackets } from 'typeorm';
 import { SpotCheck, SpotCheckStatus } from '../entities/spot-check.entity';
 import { CreateSpotCheckDto } from '../dtos/create-spot-check.dto';
 import { UpdateSpotCheckDto } from '../dtos/update-spot-check.dto';
@@ -320,19 +320,50 @@ export class SpotChecksService implements OnModuleInit {
     }
 
     if (query.building && query.building.trim() !== '') {
-      qb.andWhere('sc.building_name = :bName', { bName: query.building.trim() });
+      const bList = query.building.split(',').map(s => s.trim()).filter(Boolean);
+      if (bList.length === 1) {
+        qb.andWhere('sc.building_name = :bName', { bName: bList[0] });
+      } else if (bList.length > 1) {
+        qb.andWhere('sc.building_name IN (:...bNames)', { bNames: bList });
+      }
     }
 
     if (resolvedContractor) {
-      qb.andWhere('sc.company_involved LIKE :cName', { cName: `%${resolvedContractor}%` });
+      const cList = resolvedContractor.split(',').map(s => s.trim()).filter(Boolean);
+      if (cList.length === 1) {
+        qb.andWhere('sc.company_involved LIKE :cName', { cName: `%${cList[0]}%` });
+      } else if (cList.length > 1) {
+        qb.andWhere(
+          new Brackets(qbInner => {
+            cList.forEach((cItem, idx) => {
+              const param = `cName_${idx}`;
+              if (idx === 0) {
+                qbInner.where(`sc.company_involved LIKE :${param}`, { [param]: `%${cItem}%` });
+              } else {
+                qbInner.orWhere(`sc.company_involved LIKE :${param}`, { [param]: `%${cItem}%` });
+              }
+            });
+          }),
+        );
+      }
     }
 
     if (query.status && query.status.trim() !== '') {
-      qb.andWhere('sc.status = :st', { st: query.status.trim() });
+      const stList = query.status.split(',').map(s => s.trim()).filter(Boolean);
+      if (stList.length === 1) {
+        qb.andWhere('sc.status = :st', { st: stList[0] });
+      } else if (stList.length > 1) {
+        qb.andWhere('sc.status IN (:...stList)', { stList });
+      }
     }
 
     if (query.compliance && query.compliance.trim() !== '') {
-      qb.andWhere('sc.chk3_2 = :comp', { comp: query.compliance.trim() });
+      const compList = query.compliance.split(',').map(s => s.trim()).filter(Boolean);
+      if (compList.length === 1) {
+        qb.andWhere('sc.chk3_2 = :comp', { comp: compList[0] });
+      } else if (compList.length > 1) {
+        qb.andWhere('sc.chk3_2 IN (:...comps)', { comps: compList });
+      }
     }
 
     if (query.dateFrom) {
