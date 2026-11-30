@@ -4,6 +4,10 @@ import type { FishboneCategoryData, FiveWhysChain, MandatoryAttachmentChecklist,
 export class UpdateInvestigationDto {
   @IsString()
   @IsOptional()
+  title?: string;
+
+  @IsString()
+  @IsOptional()
   investigationDetails?: string;
 
   @IsArray()

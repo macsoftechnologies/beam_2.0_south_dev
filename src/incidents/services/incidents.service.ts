@@ -334,9 +334,9 @@ export class IncidentsService implements OnModuleInit {
   }
 
   /**
-   * Auto-generates unique tracking case number: INC-2026-0001
+   * Auto-generates unique tracking case number: INC-2026-0001 or INC-2026-0001-BUILDING
    */
-  private async generateCaseNumber(): Promise<string> {
+  private async generateCaseNumber(buildingName?: string): Promise<string> {
     const year = new Date().getFullYear();
     const prefix = `INC-${year}-`;
     const lastIncident = await this.incidentRepo.find({
@@ -347,13 +347,23 @@ export class IncidentsService implements OnModuleInit {
 
     let nextSeq = 1;
     if (lastIncident.length > 0) {
-      const parts = lastIncident[0].caseNumber.split('-');
-      const lastSeq = parseInt(parts[2], 10);
-      if (!isNaN(lastSeq)) {
-        nextSeq = lastSeq + 1;
+      const match = lastIncident[0].caseNumber?.match(/^INC-\d{4}-(\d+)/);
+      if (match) {
+        const lastSeq = parseInt(match[1], 10);
+        if (!isNaN(lastSeq)) {
+          nextSeq = lastSeq + 1;
+        }
+      } else {
+        const parts = lastIncident[0].caseNumber.split('-');
+        const lastSeq = parseInt(parts[2], 10);
+        if (!isNaN(lastSeq)) {
+          nextSeq = lastSeq + 1;
+        }
       }
     }
-    return `${prefix}${nextSeq.toString().padStart(4, '0')}`;
+    const cleanBuilding = buildingName ? buildingName.trim().replace(/^-+/, '') : '';
+    const suffix = cleanBuilding ? `-${cleanBuilding}` : '';
+    return `${prefix}${nextSeq.toString().padStart(4, '0')}${suffix}`;
   }
 
   /**
@@ -407,7 +417,18 @@ export class IncidentsService implements OnModuleInit {
    * Stage 1: Submit Heads-Up Notification (within 1 hour)
    */
   async submitHeadsUp(dto: CreateHeadsUpDto): Promise<{ incident: Incident; headsUp: IncidentHeadsUp }> {
-    const caseNumber = await this.generateCaseNumber();
+    let resolvedBuildingName = dto.buildingName?.trim() || '';
+    if (!resolvedBuildingName && dto.buildingId) {
+      try {
+        const bRows = await this.incidentRepo.query('SELECT building_name FROM buildings WHERE build_id = ?', [dto.buildingId]);
+        if (bRows && bRows[0]?.building_name) {
+          resolvedBuildingName = bRows[0].building_name.trim();
+        }
+      } catch (err) {
+        this.logger.warn(`Could not resolve building name for buildingId ${dto.buildingId}: ${err.message}`);
+      }
+    }
+    const caseNumber = await this.generateCaseNumber(resolvedBuildingName);
 
     // Parse timestamp as Europe/Copenhagen local time
     const incidentDateTimeStr = `${dto.incidentDate}T${dto.incidentTime}:00`;
@@ -436,6 +457,7 @@ export class IncidentsService implements OnModuleInit {
       floorLevel: dto.floorLevel,
       specificLocation: dto.specificLocation,
       contractorsInvolved: dto.contractorsInvolved,
+      subContractor: dto.subContractor,
       categories: dto.categories || [],
       actualSeverity: normalizedSev.actualSeverity,
       potentialSeverity: normalizedSev.potentialSeverity,
@@ -551,19 +573,8 @@ export class IncidentsService implements OnModuleInit {
       headsUp = this.headsUpRepo.create({ incidentId });
     }
 
-    // Reopened incident validation: only Department and Admin users can edit
+    // Reopened incident handling: preserve existing approval data intact while allowing edit
     const isReopenedHu = Array.isArray(incident.reopenLogs) && incident.reopenLogs.length > 0 && !incident.closedBy;
-    if (isReopenedHu) {
-      const roleStr = String((dto as any).editorRole || (dto as any).role || dto.editedBy || dto.submittedBy || '').toLowerCase();
-      const isContractor =
-        roleStr.includes('contractor') ||
-        roleStr.includes('subcontractor');
-      if (isContractor) {
-        throw new BadRequestException(
-          'Contractor users are not permitted to edit the Heads-Up Notification after an incident has been reopened. Only Department and Admin users can edit reopened incidents.',
-        );
-      }
-    }
 
     // Update Incident level fields
     if (dto.title !== undefined) incident.title = dto.title;
@@ -578,6 +589,7 @@ export class IncidentsService implements OnModuleInit {
       incident.locationMapImage = dto.locationMapImage ? saveBase64LocationMap(dto.locationMapImage, `inc_map_${incidentId}`) : incident.locationMapImage;
     }
     if (dto.contractorsInvolved !== undefined) incident.contractorsInvolved = dto.contractorsInvolved;
+    if (dto.subContractor !== undefined) incident.subContractor = dto.subContractor;
     if (dto.categories !== undefined) {
       const cats = Array.isArray(dto.categories) ? dto.categories : [dto.categories];
       headsUp.categories = cats;
@@ -715,6 +727,11 @@ export class IncidentsService implements OnModuleInit {
     if (!dto.approverRole || !dto.approverRole.trim()) {
       throw new BadRequestException('Approver initials are required');
     }
+    const prevHuAppr = headsUp.approvedBy ? {
+      approvedBy: headsUp.approvedBy,
+      approverRole: headsUp.approverRole,
+      approvedTime: headsUp.approvedTime,
+    } : null;
     headsUp.approvedBy = dto.approvedBy;
     headsUp.approverRole = dto.approverRole.trim();
     headsUp.approverSignature = dto.signature ? saveBase64Signature(dto.signature, `sig_headsup_appr_${incidentId}`) : undefined;
@@ -722,6 +739,16 @@ export class IncidentsService implements OnModuleInit {
     if (dto.noFurtherInvestigation !== undefined) {
       headsUp.noFurtherInvestigation = Boolean(dto.noFurtherInvestigation);
     }
+    const huApprLog = {
+      action: prevHuAppr ? 'Approved by Department User (Post-Reopen)' : 'Approved by Department User',
+      status: 'APPROVED',
+      approvedBy: dto.approvedBy,
+      role: dto.approverRole.trim(),
+      signature: headsUp.approverSignature,
+      timestamp: new Date().toISOString(),
+      previousApprovedBy: prevHuAppr?.approvedBy,
+    };
+    headsUp.editHistory = Array.isArray(headsUp.editHistory) ? [...headsUp.editHistory, huApprLog] : [huApprLog];
     const savedHeadsUp = await this.headsUpRepo.save(headsUp);
 
     const incident = await this.incidentRepo.findOne({ where: { id: incidentId } });
@@ -786,6 +813,10 @@ export class IncidentsService implements OnModuleInit {
       incident.categories = dto.categories;
     }
 
+    if (dto.title !== undefined && typeof dto.title === 'string' && dto.title.trim()) {
+      incident.title = dto.title.trim();
+    }
+
     const savedIncident = await this.incidentRepo.save(incident);
 
     let initialReport = await this.initialReportRepo.findOne({ where: { incidentId } });
@@ -812,19 +843,8 @@ export class IncidentsService implements OnModuleInit {
       }
     }
 
-    // Reopened incident validation: only Department and Admin users can edit
+    // Reopened incident handling: preserve existing approval data intact while allowing edit
     const isReopenedIr = Array.isArray(incident.reopenLogs) && incident.reopenLogs.length > 0 && !incident.closedBy;
-    if (isReopenedIr) {
-      const roleStr = String((dto as any).editorRole || (dto as any).role || dto.submittedBy || '').toLowerCase();
-      const isContractor =
-        roleStr.includes('contractor') ||
-        roleStr.includes('subcontractor');
-      if (isContractor) {
-        throw new BadRequestException(
-          'Contractor users are not permitted to edit the Initial Incident Report after an incident has been reopened. Only Department and Admin users can edit reopened incidents.',
-        );
-      }
-    }
 
     const isEditMode = Boolean(initialReport.submittedBy || initialReport.submittedTime);
 
@@ -960,6 +980,11 @@ export class IncidentsService implements OnModuleInit {
     if (!dto.approverRole || !dto.approverRole.trim()) {
       throw new BadRequestException('Approver initials are required');
     }
+    const prevIrAppr = initialReport.approvedBy ? {
+      approvedBy: initialReport.approvedBy,
+      approverRole: initialReport.approverRole,
+      approvedTime: initialReport.approvedTime,
+    } : null;
     initialReport.approvedBy = dto.approvedBy;
     initialReport.approverRole = dto.approverRole.trim();
     initialReport.approverSignature = dto.signature ? saveBase64Signature(dto.signature, `sig_initial_appr_${incidentId}`) : undefined;
@@ -967,6 +992,18 @@ export class IncidentsService implements OnModuleInit {
     if (dto.noFurtherInvestigation !== undefined) {
       initialReport.noFurtherInvestigation = Boolean(dto.noFurtherInvestigation);
     }
+    const irApprLog = {
+      action: prevIrAppr ? 'Approved by Department User (Post-Reopen)' : 'Approved by Department User',
+      status: 'APPROVED',
+      approvedBy: dto.approvedBy,
+      role: dto.approverRole.trim(),
+      signature: initialReport.approverSignature,
+      timestamp: new Date().toISOString(),
+      previousApprovedBy: prevIrAppr?.approvedBy,
+    };
+    (initialReport as any).editHistory = Array.isArray((initialReport as any).editHistory)
+      ? [...(initialReport as any).editHistory, irApprLog]
+      : [irApprLog];
     const savedReport = await this.initialReportRepo.save(initialReport);
 
     const incident = await this.incidentRepo.findOne({ where: { id: incidentId } });
@@ -1008,30 +1045,20 @@ export class IncidentsService implements OnModuleInit {
       );
     }
 
-    // Reopened incident validation: only Department and Admin users can edit Step 3
     const isReopened = Array.isArray(incident.reopenLogs) && incident.reopenLogs.length > 0 && !incident.closedBy;
-    if (isReopened) {
-      const roleStr = String(userRole || (dto as any).editorRole || (dto as any).role || '').toLowerCase();
-      const isContractor =
-        roleStr.includes('contractor') ||
-        roleStr.includes('subcontractor') ||
-        (Array.isArray(dto.signatures) && dto.signatures.some((s: any) => String(s.role || '').toLowerCase().includes('contractor')));
-
-      if (isContractor) {
-        throw new BadRequestException(
-          'Contractor users are not permitted to edit the Investigation Report after an incident has been reopened by Department. Only Department and Admin users can edit reopened incidents.',
-        );
-      }
-    }
 
     let investigation = await this.investigationRepo.findOne({ where: { incidentId } });
-    if (investigation && investigation.reviewedBy) {
+    if (investigation && investigation.reviewedBy && !isReopened) {
       throw new BadRequestException(
         `Stage 3 Investigation Report for Incident ${incident.caseNumber} (ID: ${incidentId}) has already been reviewed & signed off and cannot be modified.`
       );
     }
+    // Reopened incident handling: preserve existing review/approval data intact while allowing edit
 
     incident.stage = IncidentStage.INVESTIGATION;
+    if (dto.title !== undefined && typeof dto.title === 'string' && dto.title.trim()) {
+      incident.title = dto.title.trim();
+    }
     const savedIncident = await this.incidentRepo.save(incident);
 
     if (!investigation) {
@@ -1190,10 +1217,27 @@ export class IncidentsService implements OnModuleInit {
     if (!approverRole || !approverRole.trim()) {
       throw new BadRequestException('Approver initials are required');
     }
+    const prevInvAppr = investigation.reviewedBy ? {
+      reviewedBy: investigation.reviewedBy,
+      reviewerRole: investigation.reviewerRole,
+      reviewedTime: investigation.reviewedTime,
+    } : null;
     investigation.reviewedBy = reviewerName;
     investigation.reviewerRole = approverRole.trim();
     investigation.reviewerSignature = dto.signature ? saveBase64Signature(dto.signature, `sig_invest_rev_${incidentId}`) : undefined;
     investigation.reviewedTime = new Date();
+    const invApprLog = {
+      action: prevInvAppr ? 'Reviewed & Signed Off by Department User (Post-Reopen)' : 'Reviewed & Signed Off by Department User',
+      status: 'APPROVED',
+      reviewedBy: reviewerName,
+      role: approverRole.trim(),
+      signature: investigation.reviewerSignature,
+      timestamp: new Date().toISOString(),
+      previousReviewedBy: prevInvAppr?.reviewedBy,
+    };
+    investigation.editHistory = Array.isArray(investigation.editHistory)
+      ? [...investigation.editHistory, invApprLog]
+      : [invApprLog];
     const savedInv = await this.investigationRepo.save(investigation);
 
     const incident = await this.incidentRepo.findOne({ where: { id: incidentId } });
@@ -1602,9 +1646,6 @@ export class IncidentsService implements OnModuleInit {
         await this.initialReportRepo.save(initialReport);
       }
       if (investigation) {
-        investigation.reviewedBy = null as any;
-        investigation.reviewedTime = null as any;
-        investigation.reviewerSignature = null as any;
         const invLog = {
           action: 'Incident Reopened by Department User',
           status: 'REOPENED',
@@ -1616,6 +1657,9 @@ export class IncidentsService implements OnModuleInit {
           timestamp: nowIso,
           returnedTime: nowIso,
           editedTime: nowIso,
+          previousReviewedBy: investigation.reviewedBy || undefined,
+          previousReviewerRole: investigation.reviewerRole || undefined,
+          previousReviewedTime: investigation.reviewedTime ? investigation.reviewedTime.toISOString() : undefined,
         };
         investigation.editHistory = Array.isArray(investigation.editHistory)
           ? [...investigation.editHistory, invLog]
@@ -1823,9 +1867,9 @@ export class IncidentsService implements OnModuleInit {
     category?: string;
     building?: string;
     buildingId?: number;
-    actualSeverity?: number;
-    potentialSeverity?: number;
-    investigationLevel?: InvestigationLevel;
+    actualSeverity?: number | string;
+    potentialSeverity?: number | string;
+    investigationLevel?: InvestigationLevel | string;
     contractor?: string;
     contractorId?: number;
     userRole?: string;
@@ -1850,33 +1894,87 @@ export class IncidentsService implements OnModuleInit {
     }
 
     if (filterStage) {
-      const s = String(filterStage).toUpperCase();
-      if (s === 'OPEN') {
-        qb.andWhere('incident.stage != :closedStage', { closedStage: 'CLOSED' });
-      } else if (s === 'CLOSED') {
-        qb.andWhere('incident.stage = :closedStage', { closedStage: 'CLOSED' });
-      } else if (s === 'REOPENED') {
-        qb.andWhere("incident.stage != 'CLOSED' AND incident.reopenLogs IS NOT NULL AND incident.reopenLogs != '[]'");
-      } else if (['HEADS_UP', 'INITIAL_REPORT', 'INVESTIGATION'].includes(s)) {
-        qb.andWhere('incident.stage = :stage', { stage: s });
-      } else {
-        qb.andWhere('incident.stage = :stage', { stage: filterStage });
+      const rawStages = (Array.isArray(filterStage) ? filterStage : String(filterStage).split(','))
+        .map(st => String(st).trim().toUpperCase())
+        .filter(Boolean);
+      if (rawStages.length === 1) {
+        const s = rawStages[0];
+        if (s === 'OPEN') {
+          qb.andWhere('incident.stage != :closedStage', { closedStage: 'CLOSED' });
+        } else if (s === 'CLOSED') {
+          qb.andWhere('incident.stage = :closedStage', { closedStage: 'CLOSED' });
+        } else if (s === 'REOPENED') {
+          qb.andWhere("incident.stage != 'CLOSED' AND incident.reopenLogs IS NOT NULL AND incident.reopenLogs != '[]'");
+        } else if (['HEADS_UP', 'INITIAL_REPORT', 'INVESTIGATION'].includes(s)) {
+          qb.andWhere('incident.stage = :stage', { stage: s });
+        } else {
+          qb.andWhere('incident.stage = :stage', { stage: filterStage });
+        }
+      } else if (rawStages.length > 1) {
+        qb.andWhere(new Brackets(sQb => {
+          rawStages.forEach((s, idx) => {
+            let cond = `incident.stage = :st_${idx}`;
+            let params: any = { [`st_${idx}`]: s };
+            if (s === 'OPEN') {
+              cond = `incident.stage != :cl_${idx}`;
+              params = { [`cl_${idx}`]: 'CLOSED' };
+            } else if (s === 'CLOSED') {
+              cond = `incident.stage = :cl_${idx}`;
+              params = { [`cl_${idx}`]: 'CLOSED' };
+            } else if (s === 'REOPENED') {
+              cond = `(incident.stage != 'CLOSED' AND incident.reopenLogs IS NOT NULL AND incident.reopenLogs != '[]')`;
+              params = {};
+            }
+            if (idx === 0) sQb.where(cond, params);
+            else sQb.orWhere(cond, params);
+          });
+        }));
       }
     }
     if (query.isHipo !== undefined) {
       qb.andWhere('incident.isHipo = :isHipo', { isHipo: query.isHipo });
     }
     if (query.category) {
-      if (query.category.toLowerCase().includes('lost time') || query.category.toLowerCase().includes('loss time')) {
-        qb.andWhere(
-          `(JSON_CONTAINS(incident.categories, :catLost) OR JSON_CONTAINS(incident.categories, :catLoss) OR JSON_SEARCH(incident.categories, 'one', '%Lost Time%') IS NOT NULL OR JSON_SEARCH(incident.categories, 'one', '%Loss Time%') IS NOT NULL)`,
-          { catLost: JSON.stringify('Lost Time Injury'), catLoss: JSON.stringify('Loss Time Injury') },
-        );
-      } else {
-        qb.andWhere(
-          `(JSON_CONTAINS(incident.categories, :categoryJson) OR JSON_SEARCH(incident.categories, 'one', :categoryLike) IS NOT NULL)`,
-          { categoryJson: JSON.stringify(query.category), categoryLike: `%${query.category}%` },
-        );
+      const categories = (Array.isArray(query.category) ? query.category : String(query.category).split(','))
+        .map(c => c.trim())
+        .filter(Boolean);
+      if (categories.length === 1) {
+        const cat = categories[0];
+        if (cat.toLowerCase().includes('lost time') || cat.toLowerCase().includes('loss time')) {
+          qb.andWhere(
+            `(JSON_CONTAINS(incident.categories, :catLost) OR JSON_CONTAINS(incident.categories, :catLoss) OR JSON_SEARCH(incident.categories, 'one', '%Lost Time%') IS NOT NULL OR JSON_SEARCH(incident.categories, 'one', '%Loss Time%') IS NOT NULL)`,
+            { catLost: JSON.stringify('Lost Time Injury'), catLoss: JSON.stringify('Loss Time Injury') },
+          );
+        } else {
+          qb.andWhere(
+            `(JSON_CONTAINS(incident.categories, :categoryJson) OR JSON_SEARCH(incident.categories, 'one', :categoryLike) IS NOT NULL)`,
+            { categoryJson: JSON.stringify(cat), categoryLike: `%${cat}%` },
+          );
+        }
+      } else if (categories.length > 1) {
+        qb.andWhere(new Brackets(catQb => {
+          categories.forEach((cat, idx) => {
+            if (cat.toLowerCase().includes('lost time') || cat.toLowerCase().includes('loss time')) {
+              const cond = `(JSON_CONTAINS(incident.categories, :catLost_${idx}) OR JSON_CONTAINS(incident.categories, :catLoss_${idx}) OR JSON_SEARCH(incident.categories, 'one', :catLostLike_${idx}) IS NOT NULL OR JSON_SEARCH(incident.categories, 'one', :catLossLike_${idx}) IS NOT NULL)`;
+              const params = {
+                [`catLost_${idx}`]: JSON.stringify('Lost Time Injury'),
+                [`catLoss_${idx}`]: JSON.stringify('Loss Time Injury'),
+                [`catLostLike_${idx}`]: '%Lost Time%',
+                [`catLossLike_${idx}`]: '%Loss Time%'
+              };
+              if (idx === 0) catQb.where(cond, params);
+              else catQb.orWhere(cond, params);
+            } else {
+              const cond = `(JSON_CONTAINS(incident.categories, :categoryJson_${idx}) OR JSON_SEARCH(incident.categories, 'one', :categoryLike_${idx}) IS NOT NULL)`;
+              const params = {
+                [`categoryJson_${idx}`]: JSON.stringify(cat),
+                [`categoryLike_${idx}`]: `%${cat}%`
+              };
+              if (idx === 0) catQb.where(cond, params);
+              else catQb.orWhere(cond, params);
+            }
+          });
+        }));
       }
     }
     if (query.buildingId) {
@@ -1901,13 +1999,34 @@ export class IncidentsService implements OnModuleInit {
       }
     }
     if (query.actualSeverity) {
-      qb.andWhere('incident.actualSeverity = :actualSeverity', { actualSeverity: query.actualSeverity });
+      const severities = (Array.isArray(query.actualSeverity) ? query.actualSeverity : String(query.actualSeverity).split(','))
+        .map(s => parseInt(String(s).trim(), 10))
+        .filter(n => !isNaN(n));
+      if (severities.length === 1) {
+        qb.andWhere('incident.actualSeverity = :actualSeverity', { actualSeverity: severities[0] });
+      } else if (severities.length > 1) {
+        qb.andWhere('incident.actualSeverity IN (:...actualSeverities)', { actualSeverities: severities });
+      }
     }
     if (query.potentialSeverity) {
-      qb.andWhere('incident.potentialSeverity = :potentialSeverity', { potentialSeverity: query.potentialSeverity });
+      const severities = (Array.isArray(query.potentialSeverity) ? query.potentialSeverity : String(query.potentialSeverity).split(','))
+        .map(s => parseInt(String(s).trim(), 10))
+        .filter(n => !isNaN(n));
+      if (severities.length === 1) {
+        qb.andWhere('incident.potentialSeverity = :potentialSeverity', { potentialSeverity: severities[0] });
+      } else if (severities.length > 1) {
+        qb.andWhere('incident.potentialSeverity IN (:...potentialSeverities)', { potentialSeverities: severities });
+      }
     }
     if (query.investigationLevel) {
-      qb.andWhere('incident.investigationLevel = :investigationLevel', { investigationLevel: query.investigationLevel });
+      const levels = (Array.isArray(query.investigationLevel) ? query.investigationLevel : String(query.investigationLevel).split(','))
+        .map(l => String(l).trim())
+        .filter(Boolean);
+      if (levels.length === 1) {
+        qb.andWhere('incident.investigationLevel = :investigationLevel', { investigationLevel: levels[0] });
+      } else if (levels.length > 1) {
+        qb.andWhere('incident.investigationLevel IN (:...investigationLevels)', { investigationLevels: levels });
+      }
     }
 
     // Contractor RBAC scoping or filter
@@ -1983,18 +2102,40 @@ export class IncidentsService implements OnModuleInit {
       }));
     }
     if (query.origin) {
-      if (query.origin.toLowerCase() === 'observation') {
-        qb.andWhere(
-          '(incident.origin LIKE :obsTerm OR incident.origin LIKE :soTerm OR (incident.origin != :directTerm AND incident.origin IS NOT NULL))',
-          { obsTerm: '%Observation%', soTerm: 'SO-%', directTerm: 'Direct' },
-        );
-      } else if (query.origin.toLowerCase() === 'direct') {
-        qb.andWhere(
-          '(incident.origin LIKE :directTerm OR incident.origin IS NULL OR incident.origin = \'\')',
-          { directTerm: '%Direct%' },
-        );
-      } else {
-        qb.andWhere('incident.origin LIKE :origin', { origin: `%${query.origin}%` });
+      const origins = (Array.isArray(query.origin) ? query.origin : String(query.origin).split(','))
+        .map(o => String(o).trim().toLowerCase())
+        .filter(Boolean);
+      if (origins.length === 1) {
+        const org = origins[0];
+        if (org === 'observation') {
+          qb.andWhere(
+            '(incident.origin LIKE :obsTerm OR incident.origin LIKE :soTerm OR (incident.origin != :directTerm AND incident.origin IS NOT NULL))',
+            { obsTerm: '%Observation%', soTerm: 'SO-%', directTerm: 'Direct' },
+          );
+        } else if (org === 'direct') {
+          qb.andWhere(
+            '(incident.origin LIKE :directTerm OR incident.origin IS NULL OR incident.origin = \'\')',
+            { directTerm: '%Direct%' },
+          );
+        } else {
+          qb.andWhere('incident.origin LIKE :origin', { origin: `%${org}%` });
+        }
+      } else if (origins.length > 1) {
+        qb.andWhere(new Brackets(oQb => {
+          origins.forEach((org, idx) => {
+            let cond = `incident.origin LIKE :org_${idx}`;
+            let params: any = { [`org_${idx}`]: `%${org}%` };
+            if (org === 'observation') {
+              cond = `(incident.origin LIKE :obsTerm_${idx} OR incident.origin LIKE :soTerm_${idx} OR (incident.origin != :directTerm_${idx} AND incident.origin IS NOT NULL))`;
+              params = { [`obsTerm_${idx}`]: '%Observation%', [`soTerm_${idx}`]: 'SO-%', [`directTerm_${idx}`]: 'Direct' };
+            } else if (org === 'direct') {
+              cond = `(incident.origin LIKE :directTerm_${idx} OR incident.origin IS NULL OR incident.origin = '')`;
+              params = { [`directTerm_${idx}`]: '%Direct%' };
+            }
+            if (idx === 0) oQb.where(cond, params);
+            else oQb.orWhere(cond, params);
+          });
+        }));
       }
     }
     if (query.search) {

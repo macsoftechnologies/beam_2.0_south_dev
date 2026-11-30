@@ -244,9 +244,9 @@ export class ObservationsController {
    */
   @Get()
   async findAll(
-    @Query('status') status?: ObservationStatus,
-    @Query('type') type?: ObservationType,
-    @Query('riskLevel') riskLevel?: ObservationRiskLevel,
+    @Query('status') status?: string,
+    @Query('type') type?: string,
+    @Query('riskLevel') riskLevel?: string,
     @Query('category') category?: string,
     @Query('building') building?: string,
     @Query('contractor') contractor?: string,

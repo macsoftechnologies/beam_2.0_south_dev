@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, ForbiddenException, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { Repository, Like } from 'typeorm';
 import { SpotCheck, SpotCheckStatus } from '../entities/spot-check.entity';
 import { CreateSpotCheckDto } from '../dtos/create-spot-check.dto';
 import { UpdateSpotCheckDto } from '../dtos/update-spot-check.dto';
@@ -36,6 +36,7 @@ export class SpotChecksService implements OnModuleInit {
           \`weather\` VARCHAR(255) NULL,
           \`activity_name\` VARCHAR(255) NULL,
           \`company_involved\` VARCHAR(255) NULL,
+          \`sub_contractor\` VARCHAR(255) NULL,
           \`permit_id\` VARCHAR(100) NULL,
           \`rams_id\` VARCHAR(100) NULL,
           \`high_risk_activities\` JSON NULL,
@@ -83,6 +84,10 @@ export class SpotChecksService implements OnModuleInit {
         await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` ADD COLUMN \`location_map_image\` TEXT NULL;`);
       } catch {}
 
+      try {
+        await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` ADD COLUMN \`sub_contractor\` VARCHAR(255) NULL;`);
+      } catch {}
+
       this.logger.log('✅ Spot Checks table auto-initialization check completed successfully.');
     } catch (err: any) {
       this.logger.warn(`⚠️ Spot Checks tables auto-initialization note: ${err?.message || err}`);
@@ -90,13 +95,35 @@ export class SpotChecksService implements OnModuleInit {
   }
 
   /**
-   * Helper to generate unique sequential reference (e.g. SC-2026-0001)
+   * Helper to generate unique sequential reference (e.g. SC-2026-0001 or SC-2026-0001-BUILDING)
    */
-  async generateSpotCheckRef(): Promise<string> {
+  async generateSpotCheckRef(buildingName?: string): Promise<string> {
     const year = new Date().getFullYear();
-    const count = await this.spotCheckRepo.count();
-    const nextSeq = String(count + 1).padStart(4, '0');
-    return `SC-${year}-${nextSeq}`;
+    const prefix = `SC-${year}-`;
+    const lastSc = await this.spotCheckRepo.find({
+      where: { spotCheckRef: Like(`${prefix}%`) },
+      order: { id: 'DESC' },
+      take: 1,
+    });
+    let nextSeq = 1;
+    if (lastSc.length > 0) {
+      const match = lastSc[0].spotCheckRef?.match(/^SC-\d{4}-(\d+)/);
+      if (match) {
+        const lastSeq = parseInt(match[1], 10);
+        if (!isNaN(lastSeq)) {
+          nextSeq = lastSeq + 1;
+        }
+      } else {
+        const count = await this.spotCheckRepo.count();
+        nextSeq = count + 1;
+      }
+    } else {
+      const count = await this.spotCheckRepo.count();
+      nextSeq = count + 1;
+    }
+    const cleanBuilding = buildingName ? buildingName.trim().replace(/^-+/, '') : '';
+    const suffix = cleanBuilding ? `-${cleanBuilding}` : '';
+    return `${prefix}${String(nextSeq).padStart(4, '0')}${suffix}`;
   }
 
   private parseJsonField<T>(value: any, fallback: T): T {
@@ -131,9 +158,21 @@ export class SpotChecksService implements OnModuleInit {
       throw new ForbiddenException('Contractors cannot create spot checks');
     }
 
+    let resolvedBuildingName = (dto.buildingName || '').trim();
+    if (!resolvedBuildingName && dto.buildingId) {
+      try {
+        const bRows = await this.spotCheckRepo.query('SELECT building_name FROM buildings WHERE build_id = ?', [dto.buildingId]);
+        if (bRows && bRows[0]?.building_name) {
+          resolvedBuildingName = bRows[0].building_name.trim();
+        }
+      } catch (err) {
+        this.logger.warn(`Could not resolve building name for buildingId ${dto.buildingId}: ${err.message}`);
+      }
+    }
+
     const spotCheckRef = dto.spotCheckRef && dto.spotCheckRef.trim() !== ''
       ? dto.spotCheckRef.trim()
-      : await this.generateSpotCheckRef();
+      : await this.generateSpotCheckRef(resolvedBuildingName);
 
     const selectedRooms = this.parseJsonField<string[]>(dto.selectedRooms, []);
     const selectedZones = this.parseJsonField<any>(dto.selectedZones, null);
@@ -157,6 +196,7 @@ export class SpotChecksService implements OnModuleInit {
       weather: this.sanitizeString(dto.weather),
       activityName: this.sanitizeString(dto.activityName),
       companyInvolved: this.sanitizeString(dto.companyInvolved),
+      subContractor: this.sanitizeString(dto.subContractor),
       permitId: this.sanitizeString(dto.permitId),
       ramsId: this.sanitizeString(dto.ramsId),
 
@@ -319,6 +359,7 @@ export class SpotChecksService implements OnModuleInit {
       'sc.weather',
       'sc.activityName',
       'sc.companyInvolved',
+      'sc.subContractor',
       'sc.permitId',
       'sc.ramsId',
       'sc.highRiskActivities',

@@ -78,6 +78,9 @@ export class CreateSafetyInspectionDto {
   participants?: any;
 
   @IsOptional()
+  participantsInvolved?: any;
+
+  @IsOptional()
   @IsString()
   status?: string;
 

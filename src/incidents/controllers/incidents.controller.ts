@@ -381,7 +381,7 @@ export class IncidentsController {
     @Query('buildingId') buildingId?: string,
     @Query('actualSeverity') actualSeverity?: string,
     @Query('potentialSeverity') potentialSeverity?: string,
-    @Query('investigationLevel') investigationLevel?: InvestigationLevel,
+    @Query('investigationLevel') investigationLevel?: InvestigationLevel | string,
     @Query('contractor') contractor?: string,
     @Query('contractorId') contractorId?: string,
     @Query('userRole') userRole?: string,
@@ -393,8 +393,8 @@ export class IncidentsController {
   ) {
     const hipoBool = isHipo !== undefined ? isHipo === 'true' : undefined;
     const bId = buildingId ? parseInt(buildingId, 10) : undefined;
-    const actSev = actualSeverity ? parseInt(actualSeverity, 10) : undefined;
-    const potSev = potentialSeverity ? parseInt(potentialSeverity, 10) : undefined;
+    const actSev = actualSeverity ? (actualSeverity.includes(',') ? actualSeverity : parseInt(actualSeverity, 10)) : undefined;
+    const potSev = potentialSeverity ? (potentialSeverity.includes(',') ? potentialSeverity : parseInt(potentialSeverity, 10)) : undefined;
     const cId = contractorId ? parseInt(contractorId, 10) : undefined;
     const pageNum = page ? parseInt(page, 10) : 1;
     const limitNum = limit ? (limit.toLowerCase() === 'all' ? 0 : parseInt(limit, 10)) : 10;

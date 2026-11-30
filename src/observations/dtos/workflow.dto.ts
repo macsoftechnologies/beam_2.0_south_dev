@@ -111,6 +111,14 @@ export class CloseObservationDto {
 
   @IsString()
   @IsOptional()
+  closedByUserRole?: string;
+
+  @IsString()
+  @IsOptional()
+  userRole?: string;
+
+  @IsString()
+  @IsOptional()
   closureComments?: string;
 
   @IsString()

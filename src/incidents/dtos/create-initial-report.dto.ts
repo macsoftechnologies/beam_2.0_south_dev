@@ -35,6 +35,13 @@ const parseOptionalSeverity = ({ value }: { value: any }) => {
 };
 
 export class CreateInitialReportDto {
+  @IsString()
+  @IsOptional()
+  title?: string;
+
+  @IsString()
+  @IsOptional()
+  subContractor?: string;
   @Transform(parseOptionalSeverity)
   @IsOptional()
   @IsNumber()

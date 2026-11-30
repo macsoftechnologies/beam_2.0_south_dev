@@ -420,6 +420,286 @@ export class NotificationsService {
   }
 
   /**
+   * Resolve contractor users who have contractor access for Safety Observations
+   * and whose company matches the assigned contractor.
+   */
+  async getContractorUsersForSafetyObservationsByCompany(
+    companyName?: string,
+    companyId?: number,
+  ): Promise<Array<{ id: number; username?: string; email?: string; phone?: string; name?: string; companyName?: string }>> {
+    const userMap = new Map<number, { id: number; username?: string; email?: string; phone?: string; name?: string; companyName?: string }>();
+    const trimmedName = (companyName || '').trim();
+    const cId = companyId && !isNaN(Number(companyId)) ? Number(companyId) : null;
+
+    let resolvedSubId = cId;
+    let resolvedName = trimmedName;
+
+    try {
+      if (!resolvedSubId && resolvedName) {
+        const subs = await this.userRepo.query(
+          `SELECT id, subContractorName FROM subcontractors WHERE LOWER(TRIM(subContractorName)) = LOWER(TRIM(?)) OR subContractorName LIKE ? LIMIT 1`,
+          [resolvedName, `%${resolvedName}%`],
+        );
+        if (subs && subs.length > 0) {
+          resolvedSubId = Number(subs[0].id);
+          resolvedName = subs[0].subContractorName;
+        }
+      } else if (resolvedSubId && !resolvedName) {
+        const subs = await this.userRepo.query(
+          `SELECT id, subContractorName FROM subcontractors WHERE id = ? LIMIT 1`,
+          [resolvedSubId],
+        );
+        if (subs && subs.length > 0) {
+          resolvedName = subs[0].subContractorName;
+        }
+      }
+
+      const rows = await this.userRepo.query(
+        `
+        SELECT 
+          u.id AS userId,
+          u.username,
+          u.userType,
+          u.typeId,
+          e.id AS empId,
+          e.employeeName,
+          e.companyName,
+          e.subContId,
+          e.access,
+          s.subContractorName,
+          e.module_access,
+          e.email,
+          e.phonenumber
+        FROM users u
+        LEFT JOIN employees e ON u.empId = e.id OR u.username = e.username
+        LEFT JOIN subcontractors s ON e.subContId = s.id OR u.typeId = s.id
+        WHERE (
+          (e.subContId IS NOT NULL AND e.subContId = ?)
+          OR (s.id IS NOT NULL AND s.id = ?)
+          OR (u.typeId IS NOT NULL AND u.typeId = ?)
+          OR (s.subContractorName IS NOT NULL AND LOWER(TRIM(s.subContractorName)) = LOWER(TRIM(?)))
+          OR (e.companyName IS NOT NULL AND LOWER(TRIM(e.companyName)) = LOWER(TRIM(?)))
+          OR (s.subContractorName IS NOT NULL AND s.subContractorName LIKE ?)
+          OR (e.companyName IS NOT NULL AND e.companyName LIKE ?)
+        )
+      `,
+        [
+          resolvedSubId || 0,
+          resolvedSubId || 0,
+          resolvedSubId || 0,
+          resolvedName || '',
+          resolvedName || '',
+          resolvedName ? `%${resolvedName}%` : '',
+          resolvedName ? `%${resolvedName}%` : '',
+        ],
+      );
+
+      for (const r of rows) {
+        if (!r || r.userId === null || r.userId === undefined) continue;
+        const uId = Number(r.userId);
+        if (isNaN(uId)) continue;
+
+        // Filter: user MUST have contractor access for Safety Observations
+        const modAccess = (r.module_access || '').toLowerCase();
+        const hasExplicitSOContractor =
+          modAccess.includes('safety-observations:subcontractor') ||
+          modAccess.includes('safety-observations:contractor') ||
+          modAccess.includes('safety-observation:subcontractor') ||
+          modAccess.includes('safety-observation:contractor') ||
+          modAccess.includes('observations:subcontractor') ||
+          modAccess.includes('observations:contractor');
+
+        const isLegacySO =
+          (modAccess.includes('safety-observations') || modAccess.includes('safety-observation') || modAccess.includes('observations')) &&
+          !modAccess.includes('safety-observations:') &&
+          !modAccess.includes('safety-observation:') &&
+          !modAccess.includes('observations:');
+
+        const isContractorUserType =
+          (r.userType || '').toLowerCase().includes('subcontractor') ||
+          (r.userType || '').toLowerCase().includes('contractor');
+
+        const isSOContractor =
+          hasExplicitSOContractor ||
+          (isLegacySO && isContractorUserType) ||
+          (!r.module_access && isContractorUserType);
+
+        if (!isSOContractor) {
+          continue;
+        }
+
+        // Active employee check: skip if access is explicitly disabled (0)
+        if (r.access !== null && r.access !== undefined && (r.access === 0 || r.access === '0' || r.access === false)) {
+          continue;
+        }
+
+        let email = r.email || (r.username && r.username.includes('@') ? r.username : undefined);
+        let phone = r.phonenumber || undefined;
+        const name = r.employeeName || r.username;
+        const comp = r.subContractorName || r.companyName || resolvedName;
+
+        if (!userMap.has(uId)) {
+          userMap.set(uId, {
+            id: uId,
+            username: r.username,
+            name,
+            companyName: comp,
+            email,
+            phone,
+          });
+        }
+      }
+
+      console.log(
+        `[Notification] Resolved ${userMap.size} contractor user(s) with Safety Observations access for company "${resolvedName || companyName}" (ID: ${resolvedSubId}):`,
+        Array.from(userMap.values()).map(u => `${u.name} (ID: ${u.id}, Email: ${u.email || 'none'}, Phone: ${u.phone || 'none'}, Company: ${u.companyName})`),
+      );
+    } catch (err) {
+      console.error('[Notification] Error in getContractorUsersForSafetyObservationsByCompany:', err);
+    }
+
+    return Array.from(userMap.values());
+  }
+
+  /**
+   * Helper to construct direct observation detail link.
+   */
+  getObservationDirectLink(observationId: number | string): string {
+    const rawUrl =
+      process.env.FRONTEND_URL ||
+      process.env.APP_URL ||
+      process.env.CLIENT_URL ||
+      'https://beam.safesiteworks.com/development/m3south';
+    const baseUrl = rawUrl.trim().replace(/\/+$/, '');
+    return `${baseUrl}/safety-observations/details/${observationId}`;
+  }
+
+  /**
+   * Helper to construct branded HTML email for Safety Observations.
+   */
+  buildObservationEmailHtml(options: {
+    title: string;
+    message: string;
+    observationNumber: string;
+    observationId: number | string;
+    subject: string;
+    categoryName: string;
+    riskLevel?: string;
+    contractorName?: string;
+    locationText?: string;
+    badgeText?: string;
+    badgeColor?: string;
+    badgeTextColor?: string;
+    borderColor?: string;
+    extraRows?: Array<{ label: string; value: string }>;
+  }): string {
+    const observationLink = this.getObservationDirectLink(options.observationId);
+    const badgeBg = options.badgeColor || '#fee2e2';
+    const badgeFg = options.badgeTextColor || '#991b1b';
+    const borderCol = options.borderColor || '#ef4444';
+
+    const extraRowsHtml = (options.extraRows || [])
+      .map(
+        (r) => `
+          <tr>
+            <td style="padding: 7px 0; color: #64748b; font-weight: 600; width: 150px; vertical-align: top;">${r.label}:</td>
+            <td style="padding: 7px 0; color: #0f172a; font-weight: 500;">${r.value}</td>
+          </tr>
+        `,
+      )
+      .join('');
+
+    return `
+      <!DOCTYPE html>
+      <html>
+      <head>
+        <meta charset="utf-8" />
+        <title>${options.title}</title>
+      </head>
+      <body style="margin: 0; padding: 0; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+        <table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f1f5f9; padding: 24px 0;">
+          <tr>
+            <td align="center">
+              <table width="600" cellpadding="0" cellspacing="0" style="background-color: #ffffff; border-radius: 8px; overflow: hidden; box-shadow: 0 4px 6px rgba(0,0,0,0.05); border: 1px solid #e2e8f0;">
+                <tr>
+                  <td style="background-color: #0f172a; padding: 20px 24px; text-align: left;">
+                    <table width="100%" cellpadding="0" cellspacing="0">
+                      <tr>
+                        <td>
+                          <div style="font-size: 13px; font-weight: 700; color: #38bdf8; letter-spacing: 1px; text-transform: uppercase;">BEAM 2.0 • HSE System</div>
+                          <div style="font-size: 18px; font-weight: 700; color: #ffffff; margin-top: 4px;">Safety Observation Alert</div>
+                        </td>
+                        <td align="right">
+                          <span style="display: inline-block; padding: 4px 10px; font-size: 12px; font-weight: 700; border-radius: 4px; background: ${badgeBg}; color: ${badgeFg};">
+                            ${options.badgeText || 'Observation Alert'}
+                          </span>
+                        </td>
+                      </tr>
+                    </table>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="padding: 24px; text-align: left;">
+                    <div style="border-left: 4px solid ${borderCol}; padding-left: 14px; margin-bottom: 20px;">
+                      <div style="font-size: 17px; font-weight: 700; color: #0f172a;">${options.title}</div>
+                      <div style="font-size: 14px; color: #334155; margin-top: 6px; line-height: 1.5;">${options.message}</div>
+                    </div>
+
+                    <table width="100%" cellpadding="0" cellspacing="0" style="font-size: 13.5px; border-top: 1px solid #f1f5f9; border-bottom: 1px solid #f1f5f9; margin-bottom: 24px;">
+                      <tr>
+                        <td style="padding: 7px 0; color: #64748b; font-weight: 600; width: 150px; vertical-align: top;">Observation Ref:</td>
+                        <td style="padding: 7px 0; color: #0f172a; font-weight: 700; font-family: monospace;">${options.observationNumber}</td>
+                      </tr>
+                      <tr>
+                        <td style="padding: 7px 0; color: #64748b; font-weight: 600; vertical-align: top;">Subject / Title:</td>
+                        <td style="padding: 7px 0; color: #0f172a; font-weight: 600;">${options.subject}</td>
+                      </tr>
+                      <tr>
+                        <td style="padding: 7px 0; color: #64748b; font-weight: 600; vertical-align: top;">Category:</td>
+                        <td style="padding: 7px 0; color: #0f172a; font-weight: 500;">${options.categoryName}</td>
+                      </tr>
+                      ${options.riskLevel ? `
+                      <tr>
+                        <td style="padding: 7px 0; color: #64748b; font-weight: 600; vertical-align: top;">Risk Level:</td>
+                        <td style="padding: 7px 0; color: #0f172a; font-weight: 700;">${options.riskLevel}</td>
+                      </tr>` : ''}
+                      ${options.contractorName ? `
+                      <tr>
+                        <td style="padding: 7px 0; color: #64748b; font-weight: 600; vertical-align: top;">Assigned Contractor:</td>
+                        <td style="padding: 7px 0; color: #0f172a; font-weight: 600;">${options.contractorName}</td>
+                      </tr>` : ''}
+                      ${options.locationText ? `
+                      <tr>
+                        <td style="padding: 7px 0; color: #64748b; font-weight: 600; vertical-align: top;">Location:</td>
+                        <td style="padding: 7px 0; color: #0f172a; font-weight: 500;">${options.locationText}</td>
+                      </tr>` : ''}
+                      ${extraRowsHtml}
+                    </table>
+
+                    <div style="text-align: center; margin: 28px 0 12px 0;">
+                      <a href="${observationLink}" style="display: inline-block; background-color: #0f172a; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 700; padding: 12px 28px; border-radius: 6px;">
+                        View Observation Details &rarr;
+                      </a>
+                    </div>
+                  </td>
+                </tr>
+                <tr>
+                  <td style="background-color: #f8fafc; padding: 16px 24px; border-top: 1px solid #e2e8f0; text-align: center;">
+                    <div style="font-size: 11.5px; color: #64748b;">
+                      This is an automated safety alert generated by BEAM 2.0. Please log in to accept assignment and submit required corrective actions.
+                    </div>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+      </body>
+      </html>
+    `;
+  }
+
+  /**
    * Centralized method to trigger in-app notifications for Safety Observations across all lifecycle events.
    */
   async triggerObservationNotification(
@@ -429,11 +709,15 @@ export class NotificationsService {
       subject: string;
       safetyCategory?: string;
       riskLevel?: string;
+      observationType?: string;
       assignedContractorId?: number | null;
       assignedContractorName?: string | null;
       buildingName?: string | null;
+      floorLevel?: string | null;
+      specificLocation?: string | null;
       createdByUserId?: number | null;
       createdByUserName?: string | null;
+      createdByRole?: string | null;
     },
     actionType: 'CREATED' | 'REASSIGNED' | 'CONTRACTOR_ACCEPTED' | 'CONTRACTOR_REJECTED' | 'RESOLVED' | 'CLOSED' | 'ESCALATED',
     actorUserId?: number,
@@ -448,6 +732,7 @@ export class NotificationsService {
     try {
       const contractorId = observation.assignedContractorId;
       const contractorName = (observation.assignedContractorName || '').trim();
+      let matchedContractorName = contractorName;
 
       const actorDisplayName = actorName || (actorUserId ? await this.getUserDisplayName(actorUserId) : 'User');
       const recipients: User[] = [];
@@ -557,7 +842,7 @@ export class NotificationsService {
       // SCENARIO 1: Observation Created, Reassigned, or Closed -> Notify Contractor Users
       if (actionType === 'CREATED' || actionType === 'REASSIGNED' || actionType === 'CLOSED') {
         let resolvedSubId: number | null = contractorId ?? null;
-        let matchedContractorName = contractorName;
+        matchedContractorName = contractorName;
 
         if (contractorId) {
           const sub = await this.subcontractorRepo.findOne({ where: { id: contractorId } });
@@ -713,58 +998,148 @@ export class NotificationsService {
           }),
         );
 
-        // 2. Dispatch Email & SMS when observation is ESCALATED
-        // NOTE: Temporarily disabled for observation escalations (in-app notifications only). Code preserved for future re-enablement.
-        /*
-        if (actionType === 'ESCALATED') {
-          // SMS Dispatch
-          if (contact?.phone) {
-            await this.smsService.sendSms(contact.phone, message).catch((smsErr) => {
-              console.error(`[Notification] SMS error to ${contact.phone} for escalated observation ${observation.observationNumber}:`, smsErr);
-            });
-          }
+        // In-app notification saved successfully for rx
+      }
 
-          // Email Dispatch
-          if (contact?.email) {
-            const incCaseStr = extraData?.incidentCaseNumber || 'Incident';
-            const emailSubject = `Safety Alert: Observation ${observation.observationNumber} Escalated to ${incCaseStr}`;
-            const emailHtml = `
-              <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 8px;">
-                <div style="background-color: #E32B50; color: #ffffff; padding: 14px 18px; border-radius: 6px 6px 0 0; font-weight: bold; font-size: 16px;">
-                  ⚠️ Safety Observation Escalated to Incident
-                </div>
-                <div style="padding: 18px 0;">
-                  <p style="font-size: 15px; line-height: 1.6; color: #334155; margin-top: 0;">
-                    ${message}
-                  </p>
-                  <div style="margin-top: 16px; padding: 14px 18px; background-color: #fff1f2; border-left: 4px solid #E32B50; border-radius: 4px; font-size: 14px; color: #1e293b;">
-                    <div style="margin-bottom: 8px;"><strong>Observation Ref:</strong> ${observation.observationNumber}</div>
-                    <div style="margin-bottom: 8px;"><strong>Subject:</strong> ${observation.subject || 'N/A'}</div>
-                    <div style="margin-bottom: 8px;"><strong>Category:</strong> ${observation.safetyCategory || 'N/A'}</div>
-                    <div style="margin-bottom: 8px;"><strong>Risk Level:</strong> <span style="color: #E32B50; font-weight: bold;">${observation.riskLevel || 'HIGH'}</span></div>
-                    <div style="margin-bottom: 8px;"><strong>Assigned Contractor:</strong> ${contractorName || 'N/A'}</div>
-                    <div style="margin-bottom: 8px;"><strong>Escalated Incident:</strong> <strong>${extraData?.incidentCaseNumber || 'Generated Incident'}</strong></div>
-                    <div style="margin-bottom: 8px;"><strong>Escalated By:</strong> ${actorDisplayName}</div>
-                    ${extraRemarks ? `<div style="margin-bottom: 4px;"><strong>Escalation Remarks:</strong> ${extraRemarks}</div>` : ''}
-                  </div>
-                </div>
-                <div style="font-size: 12px; color: #64748b; margin-top: 16px; border-top: 1px solid #e2e8f0; padding-top: 12px;">
-                  This is an automated high-priority safety notification from the BEAM System.
-                </div>
-              </div>
-            `;
+      // 2. DISPATCH SMS & EMAIL NOTIFICATIONS TO CONTRACTOR USERS
+      // Rule:
+      // - When Department (or Admin/Safety Officer) opens/submits or reassigns an observation,
+      //   contractor users of that assigned contractor company with Safety Observation module access receive SMS and Email.
+      // - When contractor opens observation on department ("NNE") or any other entity, DO NOT send SMS or Email.
+      // - When observation is assigned to Department / "NNE", DO NOT send SMS or Email.
+      // - In-app notifications remain functioning as currently implemented across all roles.
+      const isActorContractorRole =
+        (actorRole || '').toUpperCase().includes('CONTRACTOR') ||
+        (actorRole || '').toUpperCase().includes('SUBCONTRACTOR');
 
-            await this.emailService.sendEmail({
-              to: contact.email,
-              subject: emailSubject,
-              text: message,
-              html: emailHtml,
-            }).catch((emailErr) => {
-              console.error(`[Notification] Email error to ${contact.email} for escalated observation ${observation.observationNumber}:`, emailErr);
-            });
+      let isActorContractor = isActorContractorRole;
+      if (!isActorContractor && actorUserId) {
+        const actorUser = await this.userRepo.findOne({ where: { id: actorUserId } });
+        if (actorUser) {
+          const uType = (actorUser.userType || '').toLowerCase();
+          if (uType.includes('subcontractor') || uType.includes('contractor')) {
+            isActorContractor = true;
           }
         }
-        */
+      }
+
+      const isDepartmentCompany = (name?: string | null): boolean => {
+        if (!name) return false;
+        const clean = name.trim().toLowerCase();
+        return (
+          clean === 'nne' ||
+          clean.includes('nne') ||
+          clean.includes('department') ||
+          clean.includes('novo nordisk') ||
+          clean.includes('client')
+        );
+      };
+
+      const isAssignedToDepartment =
+        isDepartmentCompany(contractorName) ||
+        isDepartmentCompany(matchedContractorName);
+
+      const shouldSendExternalAlerts =
+        (actionType === 'CREATED' || actionType === 'REASSIGNED') &&
+        !isActorContractor &&
+        !isAssignedToDepartment &&
+        String(observation.observationType || '').toUpperCase() !== 'POSITIVE';
+
+      if (shouldSendExternalAlerts) {
+        const targetContractorUsers = await this.getContractorUsersForSafetyObservationsByCompany(
+          matchedContractorName || contractorName,
+          contractorId ?? undefined,
+        );
+
+        let dispatchUsers = targetContractorUsers;
+        if (dispatchUsers.length === 0 && uniqueRecipients.length > 0) {
+          const fallbackList: Array<{ id: number; username?: string; email?: string; phone?: string; name?: string; companyName?: string }> = [];
+          for (const rx of uniqueRecipients) {
+            const rxType = (rx.userType || '').toLowerCase();
+            if (rxType.includes('subcontractor') || rxType.includes('contractor')) {
+              const contact = contactsMap.get(rx.id);
+              fallbackList.push({
+                id: rx.id,
+                username: rx.username,
+                name: rx.username,
+                companyName: matchedContractorName || contractorName,
+                email: contact?.email || (rx.username && rx.username.includes('@') ? rx.username : undefined),
+                phone: contact?.phone,
+              });
+            }
+          }
+          if (fallbackList.length > 0) {
+            console.log(`[Notification] Using ${fallbackList.length} fallback contractor recipient(s) for observation external alerts`);
+            dispatchUsers = fallbackList;
+          }
+        }
+
+        console.log(
+          `[Notification] Dispatching observation ${actionType} SMS & Email to ${dispatchUsers.length} contractor user(s) for company "${matchedContractorName || contractorName}"`,
+        );
+
+        const directLink = this.getObservationDirectLink(observation.id);
+        const effectiveCompanyName = matchedContractorName || contractorName || 'Contractor';
+
+        const locationParts = [
+          observation.buildingName,
+          observation.floorLevel,
+          observation.specificLocation,
+        ].filter(Boolean);
+        const locationText = locationParts.length > 0 ? locationParts.join(' - ') : undefined;
+
+        for (const u of dispatchUsers) {
+          if (actorUserId && u.id === actorUserId) {
+            continue;
+          }
+
+          const recipientCompany = u.companyName || effectiveCompanyName;
+
+          // 1. Send SMS
+          if (u.phone) {
+            const smsText = `Safety Alert: Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'New Finding'}) has been assigned to ${recipientCompany} by ${actorDisplayName}. Please review and take corrective action: ${directLink}`;
+            await this.smsService.sendSms(u.phone, smsText).catch((smsErr) => {
+              console.error(`[Notification] SMS error to ${u.phone} for observation ${observation.observationNumber}:`, smsErr);
+            });
+          } else {
+            console.warn(`[Notification] No phone number for contractor user ${u.name || u.username} (ID: ${u.id}) for observation ${observation.observationNumber}`);
+          }
+
+          // 2. Send Email
+          if (u.email) {
+            const emailSubject = `Safety Observation Alert: ${observation.observationNumber} - Assigned to ${recipientCompany}`;
+            const emailHtml = this.buildObservationEmailHtml({
+              title: actionType === 'REASSIGNED' ? 'Safety Observation Reassigned' : 'New Safety Observation Assigned',
+              message: `Safety Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'Safety Finding'}) has been assigned to ${recipientCompany} by ${actorDisplayName}. Please review the details and submit required corrective actions.`,
+              observationNumber: observation.observationNumber,
+              observationId: observation.id,
+              subject: observation.subject || 'Safety Observation Finding',
+              categoryName: observation.safetyCategory || 'Safety Observation',
+              riskLevel: observation.riskLevel || 'N/A',
+              contractorName: recipientCompany,
+              locationText,
+              badgeText: actionType === 'REASSIGNED' ? 'Observation Reassigned' : 'New Observation Assigned',
+              badgeColor: '#fee2e2',
+              badgeTextColor: '#991b1b',
+              borderColor: '#ef4444',
+              extraRows: [
+                { label: 'Assigned By', value: `${actorDisplayName}${actorRole ? ` (${actorRole})` : ''}` },
+                ...(extraRemarks ? [{ label: 'Remarks / Notes', value: extraRemarks }] : []),
+              ],
+            });
+
+            await this.emailService.sendEmail({
+              to: u.email,
+              subject: emailSubject,
+              text: `Safety Observation ${observation.observationNumber}\n\nAssigned to: ${recipientCompany}\nSubject: ${observation.subject || 'Safety Observation'}\nAssigned By: ${actorDisplayName}\n\nView details:\n${directLink}`,
+              html: emailHtml,
+            }).catch((emailErr) => {
+              console.error(`[Notification] Email error to ${u.email} for observation ${observation.observationNumber}:`, emailErr);
+            });
+          } else {
+            console.warn(`[Notification] No email address for contractor user ${u.name || u.username} (ID: ${u.id}) for observation ${observation.observationNumber}`);
+          }
+        }
       }
     } catch (error) {
       console.error('[Notification] Error in triggerObservationNotification:', error);

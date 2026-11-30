@@ -1,4 +1,4 @@
-import { Injectable, BadRequestException, UnauthorizedException, HttpStatus } from '@nestjs/common';
+import { Injectable, BadRequestException, UnauthorizedException, NotFoundException, HttpStatus } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -304,8 +304,63 @@ export class AuthService {
       subContractorName: subContractorName ?? null,
       companyName: employee?.companyName ?? null,
       obserId: employee?.obserId ?? null,
+      email: employee?.email ?? (isUserAdmin ? 'superadmin@safesiteworks.com' : null),
+      phone: employee?.phonenumber ?? null,
+      phonenumber: employee?.phonenumber ?? null,
+      employeeName: employee?.employeeName ?? user.username,
+      name: employee?.employeeName ?? user.username,
       moduleAccess,
       access_token,
+    };
+  }
+
+  /**
+   * Get user profile with contact details
+   */
+  async getProfile(userId: number) {
+    const user = await this.usersService.findById(userId);
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    const employee = (user.empId !== null && user.empId !== undefined)
+      ? await this.employeeRepo.findOne({ where: { id: user.empId } })
+      : null;
+
+    let subContractorName: string | null = null;
+    if (employee?.subContId) {
+      try {
+        const subRows = await this.employeeRepo.query(
+          `SELECT subContractorName FROM subcontractors WHERE id = ? LIMIT 1`,
+          [employee.subContId],
+        );
+        if (subRows && subRows.length > 0) {
+          subContractorName = subRows[0].subContractorName;
+        }
+      } catch (e) {}
+    }
+
+    const isUserAdmin = ['admin', 'superadmin'].includes(String(user.userType || '').toLowerCase());
+    const defaultEmail = isUserAdmin ? 'superadmin@safesiteworks.com' : null;
+
+    return {
+      statusCode: HttpStatus.OK,
+      message: 'Profile retrieved',
+      user: {
+        id: user.id,
+        userId: user.id,
+        username: user.username,
+        userType: user.userType,
+        typeId: user.typeId,
+        empId: user.empId,
+        name: employee?.employeeName || user.username,
+        employeeName: employee?.employeeName || user.username,
+        email: employee?.email || defaultEmail,
+        phone: employee?.phonenumber || null,
+        phonenumber: employee?.phonenumber || null,
+        companyName: employee?.companyName || null,
+        subContractorName,
+        designation: employee?.designation || null,
+      },
     };
   }
 

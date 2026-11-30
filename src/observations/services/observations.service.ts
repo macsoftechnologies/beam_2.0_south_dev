@@ -119,9 +119,9 @@ export class ObservationsService implements OnModuleInit {
   }
 
   /**
-   * Auto-generates unique tracking number: SO-2026-0001
+   * Auto-generates unique tracking number: SO-2026-0001 or SO-2026-0001-BUILDING
    */
-  private async generateObservationNumber(): Promise<string> {
+  private async generateObservationNumber(buildingName?: string): Promise<string> {
     const year = new Date().getFullYear();
     const prefix = `SO-${year}-`;
     const lastObs = await this.obsRepo.find({
@@ -132,20 +132,41 @@ export class ObservationsService implements OnModuleInit {
 
     let nextSeq = 1;
     if (lastObs.length > 0) {
-      const parts = lastObs[0].observationNumber.split('-');
-      const lastSeq = parseInt(parts[2], 10);
-      if (!isNaN(lastSeq)) {
-        nextSeq = lastSeq + 1;
+      const match = lastObs[0].observationNumber?.match(/^SO-\d{4}-(\d+)/);
+      if (match) {
+        const lastSeq = parseInt(match[1], 10);
+        if (!isNaN(lastSeq)) {
+          nextSeq = lastSeq + 1;
+        }
+      } else {
+        const parts = lastObs[0].observationNumber.split('-');
+        const lastSeq = parseInt(parts[2], 10);
+        if (!isNaN(lastSeq)) {
+          nextSeq = lastSeq + 1;
+        }
       }
     }
-    return `${prefix}${nextSeq.toString().padStart(4, '0')}`;
+    const cleanBuilding = buildingName ? buildingName.trim().replace(/^-+/, '') : '';
+    const suffix = cleanBuilding ? `-${cleanBuilding}` : '';
+    return `${prefix}${nextSeq.toString().padStart(4, '0')}${suffix}`;
   }
 
   /**
    * Create a new Safety Observation
    */
   async createObservation(dto: CreateObservationDto): Promise<{ observation: Observation; history: ObservationActionLog[] }> {
-    const observationNumber = await this.generateObservationNumber();
+    let resolvedBuildingName = dto.buildingName?.trim() || '';
+    if (!resolvedBuildingName && dto.buildingId) {
+      try {
+        const bRows = await this.obsRepo.query('SELECT building_name FROM buildings WHERE build_id = ?', [dto.buildingId]);
+        if (bRows && bRows[0]?.building_name) {
+          resolvedBuildingName = bRows[0].building_name.trim();
+        }
+      } catch (err) {
+        this.logger.warn(`Could not resolve building name for buildingId ${dto.buildingId}: ${err.message}`);
+      }
+    }
+    const observationNumber = await this.generateObservationNumber(resolvedBuildingName);
     const obsType = dto.observationType || ObservationType.NEEDS_ATTENTION;
 
     // Positive observations are auto-closed immediately
@@ -178,6 +199,7 @@ export class ObservationsService implements OnModuleInit {
       locationMapImage: dto.locationMapImage ? saveBase64LocationMap(dto.locationMapImage, `obs_map_${observationNumber}`) : undefined,
       assignedContractorId: dto.assignedContractorId,
       assignedContractorName: dto.assignedContractorName,
+      subContractor: dto.subContractor,
       photos: dto.photos || [],
       status: initialStatus,
       closedBy: obsType === ObservationType.POSITIVE ? (dto.createdByUserName || 'Safety Officer') : undefined,
@@ -311,6 +333,7 @@ export class ObservationsService implements OnModuleInit {
     }
     if (dto.assignedContractorId !== undefined) observation.assignedContractorId = dto.assignedContractorId;
     if (dto.assignedContractorName !== undefined) observation.assignedContractorName = dto.assignedContractorName;
+    if (dto.subContractor !== undefined) observation.subContractor = dto.subContractor;
     observation.photos = updatedPhotos;
 
     const savedObservation = await this.obsRepo.save(observation);
@@ -520,13 +543,45 @@ export class ObservationsService implements OnModuleInit {
   }
 
   /**
-   * Department / HSE User Closes the Observation
+   * Department / Admin Closes the Observation (Allowed in ANY status except already CLOSED)
    */
   async closeObservation(id: number, dto: CloseObservationDto): Promise<{ observation: Observation; history: ObservationActionLog[] }> {
     const obs = await this.obsRepo.findOne({ where: { id } });
     if (!obs) {
       throw new NotFoundException(`Observation with ID ${id} not found`);
     }
+
+    if (obs.status === ObservationStatus.CLOSED) {
+      throw new BadRequestException(`Observation ${obs.observationNumber} is already CLOSED.`);
+    }
+
+    // Role verification: Only Department and Admin users can close observations in any status
+    let userRole = (dto.closedByUserRole || dto.userRole || '').toUpperCase();
+    if (!userRole && dto.closedByUserId) {
+      try {
+        const userRows = await this.obsRepo.query(
+          `SELECT userType FROM users WHERE id = ? LIMIT 1`,
+          [dto.closedByUserId],
+        );
+        if (userRows && userRows.length > 0) {
+          userRole = (userRows[0].userType || '').toUpperCase();
+        }
+      } catch (err) {
+        this.logger.warn(`Could not verify user role for userId ${dto.closedByUserId}: ${err.message}`);
+      }
+    }
+
+    const isAllowedRole =
+      ['ADMIN', 'SUPERADMIN', 'DEPARTMENT', 'HSE', 'SITE_HSE', 'SAFETY_OFFICER'].some((r) => userRole.includes(r)) ||
+      (!userRole.includes('CONTRACTOR') && !userRole.includes('SUBCONTRACTOR') && !userRole.includes('OBSERVER') && userRole.length > 0);
+
+    if (userRole && !isAllowedRole) {
+      throw new BadRequestException(
+        'Only Department and Admin users have permission to close observations.',
+      );
+    }
+
+    const performedRole = userRole.includes('ADMIN') ? 'ADMIN' : 'DEPARTMENT';
 
     obs.status = ObservationStatus.CLOSED;
     obs.closedBy = dto.closedBy;
@@ -542,7 +597,7 @@ export class ObservationsService implements OnModuleInit {
       actionType: ObservationActionType.CLOSED,
       performedByUserId: dto.closedByUserId,
       performedByUserName: dto.closedBy,
-      performedByUserRole: 'DEPARTMENT',
+      performedByUserRole: performedRole,
       remarks: dto.closureComments || 'Observation verified and closed out by Department / HSE.',
     });
 
@@ -554,7 +609,7 @@ export class ObservationsService implements OnModuleInit {
       'CLOSED',
       dto.closedByUserId,
       dto.closedBy,
-      'DEPARTMENT',
+      performedRole,
       dto.closureComments,
     ).catch((err) => this.logger.error('Observation notification error on close:', err));
 
@@ -564,7 +619,7 @@ export class ObservationsService implements OnModuleInit {
         await this.safetyInspectionsService.onObservationClosed(id, savedObs.observationNumber, {
           id: dto.closedByUserId,
           name: dto.closedBy,
-          role: 'DEPARTMENT',
+          role: performedRole,
           remarks: dto.closureComments,
         });
       }
@@ -692,9 +747,9 @@ export class ObservationsService implements OnModuleInit {
    * List observations with RBAC contractor data scoping & filters
    */
   async findAll(query: {
-    status?: ObservationStatus;
-    type?: ObservationType;
-    riskLevel?: ObservationRiskLevel;
+    status?: ObservationStatus | string;
+    type?: ObservationType | string;
+    riskLevel?: ObservationRiskLevel | string;
     category?: string;
     building?: string;
     contractor?: string;
@@ -863,16 +918,55 @@ export class ObservationsService implements OnModuleInit {
     }
 
     if (query.status) {
-      qb.andWhere('obs.status = :status', { status: query.status });
+      const sList = String(query.status)
+        .split(',')
+        .map((s: string) => s.trim().toUpperCase())
+        .filter(Boolean);
+      if (sList.length === 1) {
+        qb.andWhere('obs.status = :status', { status: sList[0] });
+      } else if (sList.length > 1) {
+        qb.andWhere('obs.status IN (:...statuses)', { statuses: sList });
+      }
     }
     if (query.type) {
-      qb.andWhere('obs.observationType = :type', { type: query.type });
+      const tList = String(query.type)
+        .split(',')
+        .map((t: string) => t.trim().toUpperCase())
+        .filter(Boolean);
+      if (tList.length === 1) {
+        qb.andWhere('obs.observationType = :type', { type: tList[0] });
+      } else if (tList.length > 1) {
+        qb.andWhere('obs.observationType IN (:...types)', { types: tList });
+      }
     }
     if (query.riskLevel) {
-      qb.andWhere('obs.riskLevel = :riskLevel', { riskLevel: query.riskLevel });
+      const rList = String(query.riskLevel)
+        .split(',')
+        .map((r: string) => r.trim().toUpperCase())
+        .filter(Boolean);
+      if (rList.length === 1) {
+        qb.andWhere('obs.riskLevel = :riskLevel', { riskLevel: rList[0] });
+      } else if (rList.length > 1) {
+        qb.andWhere('obs.riskLevel IN (:...riskLevels)', { riskLevels: rList });
+      }
     }
     if (query.category) {
-      qb.andWhere('obs.safetyCategory LIKE :category', { category: `%${query.category}%` });
+      const catList = String(query.category)
+        .split(',')
+        .map((c: string) => c.trim())
+        .filter(Boolean);
+      if (catList.length === 1) {
+        qb.andWhere('obs.safetyCategory LIKE :category', { category: `%${catList[0]}%` });
+      } else if (catList.length > 1) {
+        qb.andWhere(
+          new Brackets((subQb) => {
+            catList.forEach((cat: string, i: number) => {
+              if (i === 0) subQb.where(`obs.safetyCategory LIKE :cat_${i}`, { [`cat_${i}`]: `%${cat}%` });
+              else subQb.orWhere(`obs.safetyCategory LIKE :cat_${i}`, { [`cat_${i}`]: `%${cat}%` });
+            });
+          }),
+        );
+      }
     }
     if (query.building) {
       const bList = query.building.split(',').map((b: string) => b.trim()).filter(Boolean);

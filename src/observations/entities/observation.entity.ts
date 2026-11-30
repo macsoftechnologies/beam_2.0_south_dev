@@ -111,6 +111,9 @@ export class Observation {
   @Column({ name: 'assigned_contractor_name', type: 'varchar', length: 255, nullable: true })
   assignedContractorName?: string;
 
+  @Column({ name: 'sub_contractor', type: 'varchar', length: 255, nullable: true })
+  subContractor?: string | null;
+
   @Column({ name: 'photos', type: 'json', nullable: true })
   photos?: string[];
 

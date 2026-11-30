@@ -60,6 +60,10 @@ export class CreateSpotCheckDto {
 
   @IsOptional()
   @IsString()
+  subContractor?: string;
+
+  @IsOptional()
+  @IsString()
   permitId?: string;
 
   @IsOptional()

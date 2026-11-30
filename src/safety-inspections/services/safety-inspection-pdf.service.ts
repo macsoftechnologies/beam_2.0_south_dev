@@ -647,6 +647,10 @@ export class SafetyInspectionPdfService {
                   </span>
                 </td>
               </tr>
+              <tr>
+                <td class="lbl">Participants Involved:</td>
+                <td class="val" colspan="3">${Array.isArray(inspection.participants) && inspection.participants.length > 0 ? inspection.participants.join(', ') : (inspection.participants || '-')}</td>
+              </tr>
             </table>
 
             ${inspection.locationMapImage ? `

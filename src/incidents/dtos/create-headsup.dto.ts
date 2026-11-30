@@ -72,6 +72,10 @@ export class CreateHeadsUpDto {
   @IsOptional()
   contractorsInvolved?: string;
 
+  @IsString()
+  @IsOptional()
+  subContractor?: string;
+
   @IsArray()
   @IsOptional()
   categories?: string[];

@@ -91,6 +91,10 @@ export class UpdateObservationDto {
 
   @IsString()
   @IsOptional()
+  subContractor?: string;
+
+  @IsString()
+  @IsOptional()
   deadline?: string;
 
   @IsString()

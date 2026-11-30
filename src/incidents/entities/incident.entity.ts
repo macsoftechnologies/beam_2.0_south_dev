@@ -60,6 +60,9 @@ export class Incident {
   @Column({ name: 'contractors_involved', type: 'text', nullable: true })
   contractorsInvolved?: string;
 
+  @Column({ name: 'sub_contractor', type: 'varchar', length: 255, nullable: true })
+  subContractor?: string | null;
+
   @Column({
     name: 'stage',
     type: 'enum',

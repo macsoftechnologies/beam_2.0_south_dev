@@ -526,6 +526,12 @@ export class SpotCheckPdfService {
                 <td class="lbl">Company involved</td>
                 <td class="val"><b>${sc.companyInvolved || '-'}</b></td>
               </tr>
+              ${sc.subContractor ? `
+              <tr>
+                <td class="lbl">Sub Contractor</td>
+                <td class="val" colspan="3"><b>${sc.subContractor}</b></td>
+              </tr>
+              ` : ''}
               <tr>
                 <td class="lbl">Permit ID</td>
                 <td class="val">${sc.permitId || '-'}</td>

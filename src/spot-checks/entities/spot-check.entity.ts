@@ -58,6 +58,9 @@ export class SpotCheck {
   @Column({ name: 'company_involved', type: 'varchar', length: 255, nullable: true })
   companyInvolved?: string;
 
+  @Column({ name: 'sub_contractor', type: 'varchar', length: 255, nullable: true })
+  subContractor?: string | null;
+
   @Column({ name: 'permit_id', type: 'varchar', length: 100, nullable: true })
   permitId?: string;
 

@@ -1,6 +1,6 @@
 import { Injectable, NotFoundException, ForbiddenException, Logger, BadRequestException, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository, Like, In, Between } from 'typeorm';
+import { Repository, Like, In, Between, Brackets } from 'typeorm';
 import { SafetyInspection, SafetyInspectionStatus } from '../entities/safety-inspection.entity';
 import { SafetyInspectionItem, SafetyCheckItemStatus } from '../entities/safety-inspection-item.entity';
 import { SafetyInspectionActionLog, InspectionActionType } from '../entities/safety-inspection-action-log.entity';
@@ -382,13 +382,35 @@ export class SafetyInspectionsService implements OnModuleInit {
   }
 
   /**
-   * Generate next sequential inspection number (e.g. SI-2026-0001)
+   * Generate next sequential inspection number (e.g. SI-2026-0001 or SI-2026-0001-BUILDING)
    */
-  async generateInspectionNumber(): Promise<string> {
+  async generateInspectionNumber(buildingName?: string): Promise<string> {
     const year = new Date().getFullYear();
-    const count = await this.inspectionRepo.count();
-    const nextSeq = String(count + 1).padStart(4, '0');
-    return `SI-${year}-${nextSeq}`;
+    const prefix = `SI-${year}-`;
+    const lastInsp = await this.inspectionRepo.find({
+      where: { inspectionNumber: Like(`${prefix}%`) },
+      order: { id: 'DESC' },
+      take: 1,
+    });
+    let nextSeq = 1;
+    if (lastInsp.length > 0) {
+      const match = lastInsp[0].inspectionNumber?.match(/^SI-\d{4}-(\d+)/);
+      if (match) {
+        const lastSeq = parseInt(match[1], 10);
+        if (!isNaN(lastSeq)) {
+          nextSeq = lastSeq + 1;
+        }
+      } else {
+        const count = await this.inspectionRepo.count();
+        nextSeq = count + 1;
+      }
+    } else {
+      const count = await this.inspectionRepo.count();
+      nextSeq = count + 1;
+    }
+    const cleanBuilding = buildingName ? buildingName.trim().replace(/^-+/, '') : '';
+    const suffix = cleanBuilding ? `-${cleanBuilding}` : '';
+    return `${prefix}${String(nextSeq).padStart(4, '0')}${suffix}`;
   }
 
   /**
@@ -415,12 +437,25 @@ export class SafetyInspectionsService implements OnModuleInit {
       throw new ForbiddenException('Contractors are not permitted to access Safety Inspection');
     }
 
-    const inspectionNumber = await this.generateInspectionNumber();
+    let resolvedBuildingName = dto.buildingName?.trim() || '';
+    if (!resolvedBuildingName && dto.buildingId) {
+      try {
+        const bRows = await this.inspectionRepo.query('SELECT building_name FROM buildings WHERE build_id = ?', [dto.buildingId]);
+        if (bRows && bRows[0]?.building_name) {
+          resolvedBuildingName = bRows[0].building_name.trim();
+        }
+      } catch (err) {
+        this.logger.warn(`Could not resolve building name for buildingId ${dto.buildingId}: ${err.message}`);
+      }
+    }
+
+    const inspectionNumber = await this.generateInspectionNumber(resolvedBuildingName);
 
     const selectedRooms = this.parseJsonField<string[]>(dto.selectedRooms, []);
     const selectedZones = this.parseJsonField<any>(dto.selectedZones, null);
     const performedBy = this.parseJsonField<any[]>(dto.performedBy, []);
-    const participants = this.parseJsonField<any[]>(dto.participants, []);
+    const rawParticipants = dto.participants !== undefined ? dto.participants : dto.participantsInvolved;
+    const participants = this.parseJsonField<any[]>(rawParticipants, []);
     const rawChecklist = this.parseJsonField<any[]>(dto.checklistItems, []);
 
     // Calculate item counts & score
@@ -586,30 +621,73 @@ export class SafetyInspectionsService implements OnModuleInit {
       .orderBy('si.createdTime', 'DESC');
 
     if (query.status && query.status.trim() !== '') {
-      const statusUpper = query.status.toUpperCase();
-      qb.andWhere('si.status = :status', { status: statusUpper });
+      const sList = query.status.split(',').map((s: string) => s.trim().toUpperCase()).filter(Boolean);
+      if (sList.length === 1) {
+        qb.andWhere('si.status = :status', { status: sList[0] });
+      } else if (sList.length > 1) {
+        qb.andWhere('si.status IN (:...statuses)', { statuses: sList });
+      }
     }
 
     if (query.building && query.building.trim() !== '') {
-      const bTerm = `%${query.building.trim()}%`;
-      const bId = isNaN(Number(query.building)) ? -1 : Number(query.building);
-      qb.andWhere('(si.buildingName LIKE :bTerm OR si.buildingId = :bId)', {
-        bTerm,
-        bId,
-      });
+      const bList = query.building.split(',').map((b: string) => b.trim()).filter(Boolean);
+      if (bList.length === 1) {
+        const bTerm = `%${bList[0]}%`;
+        const bId = isNaN(Number(bList[0])) ? -1 : Number(bList[0]);
+        qb.andWhere('(si.buildingName LIKE :bTerm OR si.buildingId = :bId)', {
+          bTerm,
+          bId,
+        });
+      } else if (bList.length > 1) {
+        qb.andWhere(
+          new Brackets((subQb) => {
+            bList.forEach((b: string, i: number) => {
+              const bTerm = `%${b}%`;
+              const bId = isNaN(Number(b)) ? -1 : Number(b);
+              if (i === 0) subQb.where(`(si.buildingName LIKE :bTerm_${i} OR si.buildingId = :bId_${i})`, { [`bTerm_${i}`]: bTerm, [`bId_${i}`]: bId });
+              else subQb.orWhere(`(si.buildingName LIKE :bTerm_${i} OR si.buildingId = :bId_${i})`, { [`bTerm_${i}`]: bTerm, [`bId_${i}`]: bId });
+            });
+          }),
+        );
+      }
     }
 
     if (query.floor && query.floor.trim() !== '') {
-      qb.andWhere('si.floorLevel LIKE :floor', {
-        floor: `%${query.floor.trim()}%`,
-      });
+      const fList = query.floor.split(',').map((f: string) => f.trim()).filter(Boolean);
+      if (fList.length === 1) {
+        qb.andWhere('si.floorLevel LIKE :floor', {
+          floor: `%${fList[0]}%`,
+        });
+      } else if (fList.length > 1) {
+        qb.andWhere(
+          new Brackets((subQb) => {
+            fList.forEach((f: string, i: number) => {
+              if (i === 0) subQb.where(`si.floorLevel LIKE :f_${i}`, { [`f_${i}`]: `%${f}%` });
+              else subQb.orWhere(`si.floorLevel LIKE :f_${i}`, { [`f_${i}`]: `%${f}%` });
+            });
+          }),
+        );
+      }
     }
 
     if (query.room && query.room.trim() !== '') {
-      const roomTerm = `%${query.room.trim()}%`;
-      qb.andWhere('(CAST(si.selectedRooms AS CHAR) LIKE :roomTerm OR si.specificLocation LIKE :roomTerm)', {
-        roomTerm,
-      });
+      const rList = query.room.split(',').map((r: string) => r.trim()).filter(Boolean);
+      if (rList.length === 1) {
+        const roomTerm = `%${rList[0]}%`;
+        qb.andWhere('(CAST(si.selectedRooms AS CHAR) LIKE :roomTerm OR si.specificLocation LIKE :roomTerm)', {
+          roomTerm,
+        });
+      } else if (rList.length > 1) {
+        qb.andWhere(
+          new Brackets((subQb) => {
+            rList.forEach((r: string, i: number) => {
+              const roomTerm = `%${r}%`;
+              if (i === 0) subQb.where(`(CAST(si.selectedRooms AS CHAR) LIKE :rTerm_${i} OR si.specificLocation LIKE :rTerm_${i})`, { [`rTerm_${i}`]: roomTerm });
+              else subQb.orWhere(`(CAST(si.selectedRooms AS CHAR) LIKE :rTerm_${i} OR si.specificLocation LIKE :rTerm_${i})`, { [`rTerm_${i}`]: roomTerm });
+            });
+          }),
+        );
+      }
     }
 
     if (query.search && query.search.trim() !== '') {
@@ -755,7 +833,8 @@ export class SafetyInspectionsService implements OnModuleInit {
     if (dto.selectedRooms !== undefined) inspection.selectedRooms = this.parseJsonField(dto.selectedRooms, inspection.selectedRooms);
     if (dto.selectedZones !== undefined) inspection.selectedZones = this.parseJsonField(dto.selectedZones, inspection.selectedZones);
     if (dto.performedBy !== undefined) inspection.performedBy = this.parseJsonField(dto.performedBy, inspection.performedBy);
-    if (dto.participants !== undefined) inspection.participants = this.parseJsonField(dto.participants, inspection.participants);
+    const rawUpdatedParticipants = dto.participants !== undefined ? dto.participants : dto.participantsInvolved;
+    if (rawUpdatedParticipants !== undefined) inspection.participants = this.parseJsonField(rawUpdatedParticipants, inspection.participants);
 
     if (dto.isCompleted !== undefined) {
       inspection.isCompleted = dto.isCompleted === true || dto.isCompleted === 'true' || dto.isCompleted === 1;

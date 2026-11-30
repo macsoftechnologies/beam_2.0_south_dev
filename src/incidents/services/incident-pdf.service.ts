@@ -1006,25 +1006,25 @@ export class IncidentPdfService {
     const renderPhotosGrid = (photosToRender: string[]) => {
       if (photosToRender && photosToRender.length > 0) {
         return `
-          <div style="display: flex; gap: 12px; flex-wrap: wrap; margin-top: 6px;">
+          <div style="display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; margin-bottom: 8px;">
             ${photosToRender.map((imgUri, i) => `
-              <div style="border: 1px solid #cbd5e1; border-radius: 4px; padding: 4px; background: #fff; text-align: center;">
-                <img src="${imgUri}" style="width: 145px; height: 95px; object-fit: cover; border-radius: 3px;" alt="Incident Photo ${i + 1}" />
-                <div style="font-size: 8px; font-weight: 600; color: #334155; margin-top: 3px;">Photo ${i + 1}: Incident Location Evidence</div>
+              <div style="flex: 0 0 calc(50% - 7px); width: calc(50% - 7px); box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 5px; padding: 6px; background: #fff; text-align: center; page-break-inside: avoid; break-inside: avoid;">
+                <img src="${imgUri}" style="width: 100%; height: 210px; object-fit: cover; border-radius: 4px; display: block;" alt="Incident Photo ${i + 1}" />
+                <div style="font-size: 9px; font-weight: 600; color: #334155; margin-top: 5px;">Photo ${i + 1}: Incident Location Evidence</div>
               </div>
             `).join('')}
           </div>
         `;
       }
       return `
-        <div style="display: flex; gap: 12px; margin-top: 6px;">
-          <div style="border: 1px dashed #94a3b8; border-radius: 4px; padding: 10px; width: 145px; height: 90px; background: #f8fafc; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-            <span style="font-size: 8px; color: #64748b; margin-top: 4px; font-weight: 600;">Photo 1: Site Location</span>
+        <div style="display: flex; gap: 14px; flex-wrap: wrap; margin-top: 8px; margin-bottom: 8px;">
+          <div style="flex: 0 0 calc(50% - 7px); width: calc(50% - 7px); box-sizing: border-box; border: 1px dashed #94a3b8; border-radius: 5px; padding: 16px; height: 180px; background: #f8fafc; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; page-break-inside: avoid; break-inside: avoid;">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            <span style="font-size: 9.5px; color: #64748b; margin-top: 6px; font-weight: 600;">Photo 1: Site Location</span>
           </div>
-          <div style="border: 1px dashed #94a3b8; border-radius: 4px; padding: 10px; width: 145px; height: 90px; background: #f8fafc; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;">
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-            <span style="font-size: 8px; color: #64748b; margin-top: 4px; font-weight: 600;">Photo 2: Area / Equipment</span>
+          <div style="flex: 0 0 calc(50% - 7px); width: calc(50% - 7px); box-sizing: border-box; border: 1px dashed #94a3b8; border-radius: 5px; padding: 16px; height: 180px; background: #f8fafc; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; page-break-inside: avoid; break-inside: avoid;">
+            <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#64748b" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            <span style="font-size: 9.5px; color: #64748b; margin-top: 6px; font-weight: 600;">Photo 2: Area / Equipment</span>
           </div>
         </div>
       `;
@@ -1693,8 +1693,77 @@ export class IncidentPdfService {
       const W = 1000, H = 450, spineY = 225, spineX1 = 120, spineX2 = 780;
       const topXs = [260, 480, 700];
       const botXs = [260, 480, 700];
-      const effectStr = inv.problemStatement || inv.effect || title || 'Incident Event';
+      const effectStr = inv.effect || inv.effectDescription || inv.problemStatement || title || 'Incident Event';
       const effectLabel = 'INCIDENT / EFFECT';
+
+      const wrapSvgLines = (text: string, maxChars = 20, maxLines = 6): string[] => {
+        if (!text) return [];
+        const words = String(text).trim().split(/\s+/);
+        const lines: string[] = [];
+        let currentLine = '';
+
+        for (const word of words) {
+          if (word.length > maxChars) {
+            if (currentLine) {
+              lines.push(currentLine);
+              currentLine = '';
+            }
+            let remaining = word;
+            while (remaining.length > maxChars) {
+              lines.push(remaining.slice(0, maxChars));
+              remaining = remaining.slice(maxChars);
+            }
+            currentLine = remaining;
+          } else {
+            const testLine = currentLine ? `${currentLine} ${word}` : word;
+            if (testLine.length <= maxChars) {
+              currentLine = testLine;
+            } else {
+              lines.push(currentLine);
+              currentLine = word;
+            }
+          }
+        }
+        if (currentLine) {
+          lines.push(currentLine);
+        }
+
+        if (lines.length > maxLines) {
+          const kept = lines.slice(0, maxLines);
+          if (kept[maxLines - 1].length <= maxChars - 3) {
+            kept[maxLines - 1] += '...';
+          } else {
+            kept[maxLines - 1] = kept[maxLines - 1].slice(0, maxChars - 3) + '...';
+          }
+          return kept;
+        }
+
+        return lines;
+      };
+
+      const effectLines = wrapSvgLines(effectStr, 20, 6);
+      const lineCount = Math.max(1, effectLines.length);
+      const boxW = 190;
+      const boxH = Math.max(90, 48 + lineCount * 17);
+      const boxX = spineX2 + 25;
+      const boxY = spineY - boxH / 2;
+      const centerX = boxX + boxW / 2;
+      const headerY = boxY + 22;
+      const separatorY = boxY + 30;
+      const lineHeight = 16;
+      const effectFontSize = lineCount > 2 ? 11 : 12;
+
+      const availableTop = separatorY + 14;
+      const availableBottom = boxY + boxH - 10;
+      const availableHeight = availableBottom - availableTop;
+      const totalTextHeight = (lineCount - 1) * lineHeight;
+      const startY = availableTop + (availableHeight - totalTextHeight) / 2;
+
+      const effectTextSvg = effectLines.map((line, lIdx) => {
+        const y = startY + lIdx * lineHeight;
+        const safeLine = line.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        return `<text x="${centerX}" y="${y}" fill="#0f172a" font-size="${effectFontSize}" font-weight="700" text-anchor="middle">${safeLine}</text>`;
+      }).join('\n');
 
       const FISHBONE_CATS = [
         { key: 'people', label: 'PEOPLE' },
@@ -1750,7 +1819,7 @@ export class IncidentPdfService {
       return `
         <div style="border: 1px solid #cbd5e1; border-radius: 8px; background: #f8fafc; padding: 12px; margin-top: 6px; margin-bottom: 12px; page-break-inside: avoid; break-inside: avoid;">
           <div style="font-size: 11px; font-weight: 800; color: #0f172a; margin-bottom: 6px;">Fishbone Analysis – Cause and Effect</div>
-          <svg viewBox="0 0 ${W} ${H}" style="display: block; width: 100%; height: auto;">
+          <svg viewBox="-40 0 1060 ${H}" style="display: block; width: 100%; height: auto;">
             <defs>
               <marker id="fbArrow" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
                 <path d="M0,0 L10,5 L0,10 z" fill="#0f172a" />
@@ -1774,11 +1843,10 @@ export class IncidentPdfService {
             <path d="M ${spineX2 + 160},${spineY} Q ${spineX2 + 140},${spineY + 10} ${spineX2 + 150},${spineY + 30} Z" fill="#f8fafc" />
 
             <!-- Effect Box inside/near Head -->
-            <rect x="${spineX2 + 30}" y="${spineY - 45}" width="180" height="90" rx="8" fill="#ffffff" stroke="#dc2626" stroke-width="4" />
-            <text x="${spineX2 + 120}" y="${spineY - 15}" fill="#dc2626" font-size="15" font-weight="800" text-anchor="middle">${effectLabel}</text>
-            <text x="${spineX2 + 120}" y="${spineY + 15}" fill="#0f172a" font-size="14" font-weight="700" text-anchor="middle">
-              ${effectStr.length > 22 ? effectStr.substring(0, 20) + '...' : effectStr}
-            </text>
+            <rect x="${boxX}" y="${boxY}" width="${boxW}" height="${boxH}" rx="8" fill="#ffffff" stroke="#dc2626" stroke-width="4" />
+            <text x="${centerX}" y="${headerY}" fill="#dc2626" font-size="14" font-weight="800" text-anchor="middle">${effectLabel}</text>
+            <line x1="${boxX + 16}" y1="${separatorY}" x2="${boxX + boxW - 16}" y2="${separatorY}" stroke="#fecaca" stroke-width="1.5" />
+            ${effectTextSvg}
 
             ${catSvgGroups}
           </svg>

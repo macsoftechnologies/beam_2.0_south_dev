@@ -79,11 +79,7 @@ export class AuthController {
 
   @Get('profile')
   @UseGuards(JwtAuthGuard)
-  getProfile(@Request() req) {
-    return {
-      statusCode: HttpStatus.OK,
-      message: 'Protected endpoint accessed',
-      user: req.user,
-    };
+  async getProfile(@Request() req) {
+    return this.authService.getProfile(req.user.userId);
   }
 }
