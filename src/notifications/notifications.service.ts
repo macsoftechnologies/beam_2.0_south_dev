@@ -419,6 +419,121 @@ export class NotificationsService {
     return Array.from(userMap.values());
   }
 
+  private isDepartmentCompanyName(name?: string | null): boolean {
+    if (!name) return false;
+    const clean = name.trim().toLowerCase();
+    return (
+      clean === 'nne' ||
+      clean.includes('nne') ||
+      clean.includes('department') ||
+      clean.includes('novo nordisk') ||
+      clean.includes('client')
+    );
+  }
+
+  private hasSOContractorModuleAccess(rawModuleAccess?: string | null, rawUserType?: string | null): boolean {
+    const modAccess = (rawModuleAccess || '').toLowerCase().trim();
+    const userType = (rawUserType || '').toLowerCase();
+    const isContractorUserType = userType.includes('subcontractor') || userType.includes('contractor');
+
+    if (modAccess) {
+      if (
+        modAccess.includes('safety-observations:subcontractor') ||
+        modAccess.includes('safety-observations:contractor') ||
+        modAccess.includes('safety-observation:subcontractor') ||
+        modAccess.includes('safety-observation:contractor') ||
+        modAccess.includes('observations:subcontractor') ||
+        modAccess.includes('observations:contractor') ||
+        /"safety-observations"\s*:\s*"(subcontractor|contractor)"/i.test(modAccess)
+      ) {
+        return true;
+      }
+
+      if (
+        modAccess.includes('safety-observations:') ||
+        modAccess.includes('safety-observation:') ||
+        modAccess.includes('observations:') ||
+        /"safety-observations"\s*:/i.test(modAccess)
+      ) {
+        return false;
+      }
+
+      if (
+        modAccess.includes('safety-observations') ||
+        modAccess.includes('safety-observation') ||
+        modAccess.includes('observations')
+      ) {
+        return isContractorUserType;
+      }
+
+      return false;
+    }
+
+    return isContractorUserType;
+  }
+
+  private async isObservationActorContractor(
+    actorUserId?: number | null,
+    actorRole?: string | null,
+    createdByContractorId?: number | null,
+  ): Promise<boolean> {
+    if (createdByContractorId && Number(createdByContractorId) > 0) {
+      return true;
+    }
+
+    const roleUpper = (actorRole || '').toUpperCase();
+    if (roleUpper.includes('CONTRACTOR') || roleUpper.includes('SUBCONTRACTOR')) {
+      return true;
+    }
+
+    if (actorUserId) {
+      try {
+        const rows = await this.userRepo.query(
+          `SELECT u.userType, e.module_access
+           FROM users u
+           LEFT JOIN employees e ON u.empId = e.id OR u.username = e.username
+           WHERE u.id = ?
+           LIMIT 1`,
+          [actorUserId],
+        );
+        if (rows && rows.length > 0) {
+          const modAccess = (rows[0].module_access || '').toLowerCase();
+          const uType = (rows[0].userType || '').toLowerCase();
+
+          if (
+            modAccess.includes('safety-observations:subcontractor') ||
+            modAccess.includes('safety-observations:contractor') ||
+            modAccess.includes('safety-observation:subcontractor') ||
+            modAccess.includes('safety-observation:contractor') ||
+            /"safety-observations"\s*:\s*"(subcontractor|contractor)"/i.test(modAccess)
+          ) {
+            return true;
+          }
+
+          if (
+            modAccess.includes('safety-observations:department') ||
+            modAccess.includes('safety-observations:admin') ||
+            modAccess.includes('safety-observations:observer') ||
+            modAccess.includes('safety-observation:department') ||
+            modAccess.includes('safety-observation:admin') ||
+            modAccess.includes('safety-observation:observer') ||
+            /"safety-observations"\s*:\s*"(department|admin|observer)"/i.test(modAccess)
+          ) {
+            return false;
+          }
+
+          if (uType.includes('subcontractor') || uType.includes('contractor')) {
+            return true;
+          }
+        }
+      } catch (err) {
+        console.error('[Notification] Error resolving actor contractor status:', err);
+      }
+    }
+
+    return false;
+  }
+
   /**
    * Resolve contractor users who have contractor access for Safety Observations
    * and whose company matches the assigned contractor.
@@ -429,17 +544,27 @@ export class NotificationsService {
   ): Promise<Array<{ id: number; username?: string; email?: string; phone?: string; name?: string; companyName?: string }>> {
     const userMap = new Map<number, { id: number; username?: string; email?: string; phone?: string; name?: string; companyName?: string }>();
     const trimmedName = (companyName || '').trim();
-    const cId = companyId && !isNaN(Number(companyId)) ? Number(companyId) : null;
+    const cId = companyId && !isNaN(Number(companyId)) && Number(companyId) > 0 ? Number(companyId) : null;
+
+    if (this.isDepartmentCompanyName(trimmedName)) {
+      return [];
+    }
 
     let resolvedSubId = cId;
     let resolvedName = trimmedName;
 
     try {
       if (!resolvedSubId && resolvedName) {
-        const subs = await this.userRepo.query(
-          `SELECT id, subContractorName FROM subcontractors WHERE LOWER(TRIM(subContractorName)) = LOWER(TRIM(?)) OR subContractorName LIKE ? LIMIT 1`,
-          [resolvedName, `%${resolvedName}%`],
+        let subs = await this.userRepo.query(
+          `SELECT id, subContractorName FROM subcontractors WHERE LOWER(TRIM(subContractorName)) = LOWER(TRIM(?)) LIMIT 1`,
+          [resolvedName],
         );
+        if (!subs || subs.length === 0) {
+          subs = await this.userRepo.query(
+            `SELECT id, subContractorName FROM subcontractors WHERE subContractorName LIKE ? LIMIT 1`,
+            [`%${resolvedName}%`],
+          );
+        }
         if (subs && subs.length > 0) {
           resolvedSubId = Number(subs[0].id);
           resolvedName = subs[0].subContractorName;
@@ -453,6 +578,17 @@ export class NotificationsService {
           resolvedName = subs[0].subContractorName;
         }
       }
+
+      if (this.isDepartmentCompanyName(resolvedName)) {
+        return [];
+      }
+
+      if (!resolvedSubId && !resolvedName) {
+        return [];
+      }
+
+      const effectiveSubId = resolvedSubId && resolvedSubId > 0 ? resolvedSubId : -1;
+      const useLikeFallback = !resolvedSubId && resolvedName ? 1 : 0;
 
       const rows = await this.userRepo.query(
         `
@@ -476,20 +612,22 @@ export class NotificationsService {
         WHERE (
           (e.subContId IS NOT NULL AND e.subContId = ?)
           OR (s.id IS NOT NULL AND s.id = ?)
-          OR (u.typeId IS NOT NULL AND u.typeId = ?)
+          OR (u.typeId IS NOT NULL AND u.typeId = ? AND (LOWER(COALESCE(u.userType, '')) LIKE '%subcontractor%' OR LOWER(COALESCE(u.userType, '')) LIKE '%contractor%'))
           OR (s.subContractorName IS NOT NULL AND LOWER(TRIM(s.subContractorName)) = LOWER(TRIM(?)))
           OR (e.companyName IS NOT NULL AND LOWER(TRIM(e.companyName)) = LOWER(TRIM(?)))
-          OR (s.subContractorName IS NOT NULL AND s.subContractorName LIKE ?)
-          OR (e.companyName IS NOT NULL AND e.companyName LIKE ?)
+          OR (? = 1 AND s.subContractorName IS NOT NULL AND s.subContractorName LIKE ?)
+          OR (? = 1 AND e.companyName IS NOT NULL AND e.companyName LIKE ?)
         )
       `,
         [
-          resolvedSubId || 0,
-          resolvedSubId || 0,
-          resolvedSubId || 0,
+          effectiveSubId,
+          effectiveSubId,
+          effectiveSubId,
           resolvedName || '',
           resolvedName || '',
+          useLikeFallback,
           resolvedName ? `%${resolvedName}%` : '',
+          useLikeFallback,
           resolvedName ? `%${resolvedName}%` : '',
         ],
       );
@@ -499,32 +637,7 @@ export class NotificationsService {
         const uId = Number(r.userId);
         if (isNaN(uId)) continue;
 
-        // Filter: user MUST have contractor access for Safety Observations
-        const modAccess = (r.module_access || '').toLowerCase();
-        const hasExplicitSOContractor =
-          modAccess.includes('safety-observations:subcontractor') ||
-          modAccess.includes('safety-observations:contractor') ||
-          modAccess.includes('safety-observation:subcontractor') ||
-          modAccess.includes('safety-observation:contractor') ||
-          modAccess.includes('observations:subcontractor') ||
-          modAccess.includes('observations:contractor');
-
-        const isLegacySO =
-          (modAccess.includes('safety-observations') || modAccess.includes('safety-observation') || modAccess.includes('observations')) &&
-          !modAccess.includes('safety-observations:') &&
-          !modAccess.includes('safety-observation:') &&
-          !modAccess.includes('observations:');
-
-        const isContractorUserType =
-          (r.userType || '').toLowerCase().includes('subcontractor') ||
-          (r.userType || '').toLowerCase().includes('contractor');
-
-        const isSOContractor =
-          hasExplicitSOContractor ||
-          (isLegacySO && isContractorUserType) ||
-          (!r.module_access && isContractorUserType);
-
-        if (!isSOContractor) {
+        if (!this.hasSOContractorModuleAccess(r.module_access, r.userType)) {
           continue;
         }
 
@@ -533,8 +646,8 @@ export class NotificationsService {
           continue;
         }
 
-        let email = r.email || (r.username && r.username.includes('@') ? r.username : undefined);
-        let phone = r.phonenumber || undefined;
+        const email = r.email || (r.username && r.username.includes('@') ? r.username : undefined);
+        const phone = r.phonenumber || undefined;
         const name = r.employeeName || r.username;
         const comp = r.subContractorName || r.companyName || resolvedName;
 
@@ -718,6 +831,7 @@ export class NotificationsService {
       createdByUserId?: number | null;
       createdByUserName?: string | null;
       createdByRole?: string | null;
+      createdByContractorId?: number | null;
     },
     actionType: 'CREATED' | 'REASSIGNED' | 'CONTRACTOR_ACCEPTED' | 'CONTRACTOR_REJECTED' | 'RESOLVED' | 'CLOSED' | 'ESCALATED',
     actorUserId?: number,
@@ -735,7 +849,7 @@ export class NotificationsService {
       let matchedContractorName = contractorName;
 
       const actorDisplayName = actorName || (actorUserId ? await this.getUserDisplayName(actorUserId) : 'User');
-      const recipients: User[] = [];
+      const recipients: Array<{ id: number; username?: string; userType?: string; companyName?: string; email?: string; phone?: string }> = [];
 
       let title = 'Safety Observation Update';
       let message = '';
@@ -839,70 +953,51 @@ export class NotificationsService {
         return;
       }
 
-      // SCENARIO 1: Observation Created, Reassigned, or Closed -> Notify Contractor Users
-      if (actionType === 'CREATED' || actionType === 'REASSIGNED' || actionType === 'CLOSED') {
-        let resolvedSubId: number | null = contractorId ?? null;
-        matchedContractorName = contractorName;
+      const isActorContractor = await this.isObservationActorContractor(
+        actorUserId ?? observation.createdByUserId,
+        actorRole ?? observation.createdByRole,
+        observation.createdByContractorId,
+      );
 
-        if (contractorId) {
-          const sub = await this.subcontractorRepo.findOne({ where: { id: contractorId } });
-          if (sub) {
-            matchedContractorName = sub.subContractorName || contractorName;
-          } else {
-            const userRec = await this.userRepo.findOne({ where: { id: contractorId } });
-            if (userRec) {
-              if (userRec.typeId) resolvedSubId = userRec.typeId;
-              matchedContractorName = userRec.username || contractorName;
+      // Rule:
+      // - When a Contractor user creates an observation, DO NOT send notifications (In-App, SMS, or Email)
+      //   to ANY department user OR ANY contractor user.
+      if (actionType === 'CREATED' && isActorContractor) {
+        console.log(
+          `[Notification] Skipping CREATED notifications for observation ${observation.observationNumber}: created by contractor user (${actorDisplayName}).`,
+        );
+        return;
+      }
+
+      const isAssignedToDepartmentInitial = this.isDepartmentCompanyName(contractorName);
+      let resolvedContractorUsers: Array<{ id: number; username?: string; email?: string; phone?: string; name?: string; companyName?: string }> = [];
+
+      // SCENARIO 1: Observation Created (by Department/Admin), Reassigned, or Closed -> Notify Contractor Users of Assigned Company
+      if (actionType === 'CREATED' || actionType === 'REASSIGNED' || actionType === 'CLOSED') {
+        if (!isAssignedToDepartmentInitial && (contractorName || contractorId)) {
+          resolvedContractorUsers = await this.getContractorUsersForSafetyObservationsByCompany(
+            contractorName,
+            contractorId ?? undefined,
+          );
+          if (resolvedContractorUsers.length > 0 && resolvedContractorUsers[0].companyName) {
+            matchedContractorName = resolvedContractorUsers[0].companyName;
+          } else if (contractorId && (!matchedContractorName || matchedContractorName === contractorName)) {
+            const sub = await this.subcontractorRepo.findOne({ where: { id: contractorId } });
+            if (sub?.subContractorName) {
+              matchedContractorName = sub.subContractorName;
             }
           }
-        } else if (contractorName) {
-          const sub = await this.subcontractorRepo.createQueryBuilder('sub')
-            .where('sub.subContractorName LIKE :name', { name: `%${contractorName}%` })
-            .getOne();
-          if (sub) {
-            resolvedSubId = sub.id;
-            matchedContractorName = sub.subContractorName || contractorName;
-          }
-        }
-
-        const contractorUsersQuery = this.userRepo.createQueryBuilder('user')
-          .leftJoin('employees', 'emp', 'user.empId = emp.id')
-          .where('(user.userType = :subcon OR user.userType LIKE :subconLike)', {
-            subcon: 'Subcontractor',
-            subconLike: '%Subcontractor%',
-          });
-
-        const conditions: string[] = [];
-        const params: Record<string, any> = {};
-
-        if (resolvedSubId) {
-          conditions.push('user.typeId = :subId', 'emp.subContId = :subId', 'user.id = :subId');
-          params.subId = resolvedSubId;
-        }
-        if (contractorId && contractorId !== resolvedSubId) {
-          conditions.push('user.typeId = :contractorId', 'user.id = :contractorId');
-          params.contractorId = contractorId;
-        }
-        if (matchedContractorName) {
-          conditions.push('user.username LIKE :cName');
-          params.cName = `%${matchedContractorName}%`;
-        }
-
-        if (conditions.length > 0) {
-          contractorUsersQuery.andWhere(`(${conditions.join(' OR ')})`, params);
-        }
-
-        const foundContractors = await contractorUsersQuery.getMany();
-        recipients.push(...foundContractors);
-
-        if (recipients.length === 0 && contractorId) {
-          const directUser = await this.userRepo.findOne({ where: { id: contractorId } });
-          if (directUser) recipients.push(directUser);
+          recipients.push(...resolvedContractorUsers);
         }
 
         if (actionType === 'CREATED') {
-          title = 'New Safety Observation Assigned';
-          message = `Safety Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'New Finding'}) has been assigned to ${matchedContractorName || 'your company'} by ${actorDisplayName}.`;
+          if (String(observation.observationType || '').toUpperCase() === 'POSITIVE') {
+            title = 'New Positive Safety Observation';
+            message = `Positive Safety Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'Good Practice'}) was recorded for ${matchedContractorName || 'your company'} by ${actorDisplayName}.`;
+          } else {
+            title = 'New Safety Observation Assigned';
+            message = `Safety Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'New Finding'}) has been assigned to ${matchedContractorName || 'your company'} by ${actorDisplayName}.`;
+          }
         } else if (actionType === 'REASSIGNED') {
           title = 'Safety Observation Reassigned';
           message = `Safety Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'Finding'}) has been reassigned to ${matchedContractorName || 'your company'} by ${actorDisplayName}.`;
@@ -1004,40 +1099,12 @@ export class NotificationsService {
       // 2. DISPATCH SMS & EMAIL NOTIFICATIONS TO CONTRACTOR USERS
       // Rule:
       // - When Department (or Admin/Safety Officer) opens/submits or reassigns an observation,
-      //   contractor users of that assigned contractor company with Safety Observation module access receive SMS and Email.
-      // - When contractor opens observation on department ("NNE") or any other entity, DO NOT send SMS or Email.
-      // - When observation is assigned to Department / "NNE", DO NOT send SMS or Email.
-      // - In-app notifications remain functioning as currently implemented across all roles.
-      const isActorContractorRole =
-        (actorRole || '').toUpperCase().includes('CONTRACTOR') ||
-        (actorRole || '').toUpperCase().includes('SUBCONTRACTOR');
-
-      let isActorContractor = isActorContractorRole;
-      if (!isActorContractor && actorUserId) {
-        const actorUser = await this.userRepo.findOne({ where: { id: actorUserId } });
-        if (actorUser) {
-          const uType = (actorUser.userType || '').toLowerCase();
-          if (uType.includes('subcontractor') || uType.includes('contractor')) {
-            isActorContractor = true;
-          }
-        }
-      }
-
-      const isDepartmentCompany = (name?: string | null): boolean => {
-        if (!name) return false;
-        const clean = name.trim().toLowerCase();
-        return (
-          clean === 'nne' ||
-          clean.includes('nne') ||
-          clean.includes('department') ||
-          clean.includes('novo nordisk') ||
-          clean.includes('client')
-        );
-      };
-
+      //   contractor users of that assigned contractor company with Safety Observation module access receive In-App, SMS and Email.
+      // - When contractor creates an observation, DO NOT send In-App, SMS or Email to department or contractor users.
+      // - When observation is assigned to Department / "NNE", DO NOT send notifications to contractor or department users.
       const isAssignedToDepartment =
-        isDepartmentCompany(contractorName) ||
-        isDepartmentCompany(matchedContractorName);
+        this.isDepartmentCompanyName(contractorName) ||
+        this.isDepartmentCompanyName(matchedContractorName);
 
       const shouldSendExternalAlerts =
         (actionType === 'CREATED' || actionType === 'REASSIGNED') &&
@@ -1046,33 +1113,13 @@ export class NotificationsService {
         String(observation.observationType || '').toUpperCase() !== 'POSITIVE';
 
       if (shouldSendExternalAlerts) {
-        const targetContractorUsers = await this.getContractorUsersForSafetyObservationsByCompany(
-          matchedContractorName || contractorName,
-          contractorId ?? undefined,
-        );
-
-        let dispatchUsers = targetContractorUsers;
-        if (dispatchUsers.length === 0 && uniqueRecipients.length > 0) {
-          const fallbackList: Array<{ id: number; username?: string; email?: string; phone?: string; name?: string; companyName?: string }> = [];
-          for (const rx of uniqueRecipients) {
-            const rxType = (rx.userType || '').toLowerCase();
-            if (rxType.includes('subcontractor') || rxType.includes('contractor')) {
-              const contact = contactsMap.get(rx.id);
-              fallbackList.push({
-                id: rx.id,
-                username: rx.username,
-                name: rx.username,
-                companyName: matchedContractorName || contractorName,
-                email: contact?.email || (rx.username && rx.username.includes('@') ? rx.username : undefined),
-                phone: contact?.phone,
-              });
-            }
-          }
-          if (fallbackList.length > 0) {
-            console.log(`[Notification] Using ${fallbackList.length} fallback contractor recipient(s) for observation external alerts`);
-            dispatchUsers = fallbackList;
-          }
-        }
+        const dispatchUsers =
+          resolvedContractorUsers.length > 0
+            ? resolvedContractorUsers
+            : await this.getContractorUsersForSafetyObservationsByCompany(
+                matchedContractorName || contractorName,
+                contractorId ?? undefined,
+              );
 
         console.log(
           `[Notification] Dispatching observation ${actionType} SMS & Email to ${dispatchUsers.length} contractor user(s) for company "${matchedContractorName || contractorName}"`,

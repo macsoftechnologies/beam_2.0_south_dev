@@ -177,6 +177,18 @@ export class ObservationsService implements OnModuleInit {
       initialStatus = ObservationStatus.ASSIGNED;
     }
 
+    let resolvedAssignedContractorName = dto.assignedContractorName?.trim() || '';
+    if (!resolvedAssignedContractorName && dto.assignedContractorId) {
+      try {
+        const sRows = await this.obsRepo.query('SELECT subContractorName FROM subcontractors WHERE id = ? LIMIT 1', [dto.assignedContractorId]);
+        if (sRows && sRows[0]?.subContractorName) {
+          resolvedAssignedContractorName = sRows[0].subContractorName.trim();
+        }
+      } catch (err) {
+        this.logger.warn(`Could not resolve contractor name for assignedContractorId ${dto.assignedContractorId}: ${err.message}`);
+      }
+    }
+
     const observation = this.obsRepo.create({
       observationNumber,
       observationType: obsType,
@@ -198,7 +210,7 @@ export class ObservationsService implements OnModuleInit {
       specificLocation: dto.specificLocation,
       locationMapImage: dto.locationMapImage ? saveBase64LocationMap(dto.locationMapImage, `obs_map_${observationNumber}`) : undefined,
       assignedContractorId: dto.assignedContractorId,
-      assignedContractorName: dto.assignedContractorName,
+      assignedContractorName: resolvedAssignedContractorName || dto.assignedContractorName,
       subContractor: dto.subContractor,
       photos: dto.photos || [],
       status: initialStatus,
@@ -220,7 +232,7 @@ export class ObservationsService implements OnModuleInit {
       performedByUserId: dto.createdByUserId,
       performedByUserName: dto.createdByUserName || 'Safety Officer',
       performedByUserRole: dto.createdByRole || 'DEPARTMENT',
-      newContractor: dto.assignedContractorName,
+      newContractor: resolvedAssignedContractorName || dto.assignedContractorName,
       remarks: dto.description,
       photos: dto.photos,
     });
@@ -228,19 +240,19 @@ export class ObservationsService implements OnModuleInit {
     await this.logRepo.save(createLog);
 
     // If assigned upon creation, write ASSIGNED log
-    if (dto.assignedContractorName) {
+    if (resolvedAssignedContractorName || dto.assignedContractorId) {
       const assignLog = this.logRepo.create({
         observationId: savedObservation.id,
         actionType: ObservationActionType.ASSIGNED,
         performedByUserId: dto.createdByUserId,
         performedByUserName: dto.createdByUserName || 'Safety Officer',
         performedByUserRole: dto.createdByRole || 'DEPARTMENT',
-        newContractor: dto.assignedContractorName,
-        remarks: `Assigned to contractor ${dto.assignedContractorName} upon observation creation.`,
+        newContractor: resolvedAssignedContractorName || String(dto.assignedContractorId),
+        remarks: `Assigned to contractor ${resolvedAssignedContractorName || dto.assignedContractorId} upon observation creation.`,
       });
       await this.logRepo.save(assignLog);
 
-      // Trigger in-app notification to contractor
+      // Trigger notification (only notifies contractor users of assigned company when created by Department/Admin; skips when created by Contractor)
       this.notificationsService.triggerObservationNotification(
         savedObservation,
         'CREATED',
