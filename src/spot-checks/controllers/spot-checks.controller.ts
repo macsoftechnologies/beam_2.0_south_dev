@@ -4,6 +4,7 @@ import { SpotChecksService } from '../services/spot-checks.service';
 import { SpotCheckPdfService } from '../services/spot-check-pdf.service';
 import { CreateSpotCheckDto } from '../dtos/create-spot-check.dto';
 import { UpdateSpotCheckDto } from '../dtos/update-spot-check.dto';
+import { buildReadOnlyUrl } from '../../common/utils/readonly-url.util';
 
 @Controller('spot-checks')
 export class SpotChecksController {
@@ -55,7 +56,7 @@ export class SpotChecksController {
     @Query('dateTo') dateTo?: string,
   ) {
     const cId = contractorId ? parseInt(contractorId, 10) : undefined;
-    return await this.scService.findAll({
+    const res: any = await this.scService.findAll({
       page: page ? parseInt(page, 10) : 1,
       limit: limit ? parseInt(limit, 10) : 10,
       status,
@@ -68,6 +69,12 @@ export class SpotChecksController {
       dateFrom,
       dateTo,
     });
+    if (Array.isArray(res?.spotChecks)) {
+      res.spotChecks.forEach((sc: any) => {
+        if (sc?.id) sc.readOnlyUrl = buildReadOnlyUrl('spot-checks', sc.id);
+      });
+    }
+    return res;
   }
 
   /**
@@ -120,7 +127,11 @@ export class SpotChecksController {
    */
   @Get(':id')
   async findOne(@Param('id') id: string) {
-    return await this.scService.findOne(parseInt(id, 10));
+    const sc: any = await this.scService.findOne(parseInt(id, 10));
+    if (sc?.id) {
+      sc.readOnlyUrl = buildReadOnlyUrl('spot-checks', sc.id);
+    }
+    return sc;
   }
 
   /**

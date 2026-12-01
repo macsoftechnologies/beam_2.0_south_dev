@@ -11,6 +11,7 @@ import { StageApprovalDto, ReviewInvestigationDto, CloseIncidentDto, ReturnForRe
 import { CreateActionItemDto, UpdateActionItemDto } from '../dtos/action-item.dto';
 import { IncidentStage, InvestigationLevel } from '../entities/incident.entity';
 import { incidentMulterConfig } from '../config/multer.config';
+import { buildReadOnlyUrl } from '../../common/utils/readonly-url.util';
 
 @Controller('incidents')
 export class IncidentsController {
@@ -361,7 +362,10 @@ export class IncidentsController {
    */
   @Get(':id')
   async getIncidentDetails(@Param('id', ParseIntPipe) id: number) {
-    return await this.incidentsService.getIncidentDetails(id);
+    const details: any = await this.incidentsService.getIncidentDetails(id);
+    const readOnlyUrl = buildReadOnlyUrl('incident-management', details?.incident?.id || id);
+    if (details?.incident) details.incident.readOnlyUrl = readOnlyUrl;
+    return { ...details, readOnlyUrl };
   }
 
   /**
@@ -399,7 +403,7 @@ export class IncidentsController {
     const pageNum = page ? parseInt(page, 10) : 1;
     const limitNum = limit ? (limit.toLowerCase() === 'all' ? 0 : parseInt(limit, 10)) : 10;
 
-    return await this.incidentsService.findAll({
+    const res: any = await this.incidentsService.findAll({
       page: pageNum,
       limit: limitNum,
       statusChip,
@@ -420,5 +424,11 @@ export class IncidentsController {
       startDate,
       endDate,
     });
+    if (Array.isArray(res?.data)) {
+      res.data.forEach((inc: any) => {
+        if (inc?.id) inc.readOnlyUrl = buildReadOnlyUrl('incident-management', inc.id);
+      });
+    }
+    return res;
   }
 }

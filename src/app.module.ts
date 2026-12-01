@@ -72,6 +72,7 @@ import { SafetyInspectionActionLog } from './safety-inspections/entities/safety-
 import { SafetyInspectionsModule } from './safety-inspections/safety-inspections.module';
 import { SpotCheck } from './spot-checks/entities/spot-check.entity';
 import { SpotChecksModule } from './spot-checks/spot-checks.module';
+import { PublicViewModule } from './public-view/public-view.module';
 
 @Module({
   imports: [
@@ -159,6 +160,7 @@ import { SpotChecksModule } from './spot-checks/spot-checks.module';
     ObservationsModule,
     SafetyInspectionsModule,
     SpotChecksModule,
+    PublicViewModule,
   ],
   controllers: [HealthController],
 })

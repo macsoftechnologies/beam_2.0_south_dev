@@ -9,6 +9,7 @@ import { UpdateObservationDto } from '../dtos/update-observation.dto';
 import { ContractorReviewDto, ReassignObservationDto, ResolveObservationDto, CloseObservationDto, EscalateObservationDto } from '../dtos/workflow.dto';
 import { ObservationType, ObservationRiskLevel, ObservationStatus } from '../entities/observation.entity';
 import { observationMulterConfig } from '../config/multer.config';
+import { buildReadOnlyUrl } from '../../common/utils/readonly-url.util';
 
 @Controller('observations')
 export class ObservationsController {
@@ -235,7 +236,10 @@ export class ObservationsController {
    */
   @Get(':id')
   async findOne(@Param('id') id: string) {
-    return await this.obsService.findOne(id);
+    const details: any = await this.obsService.findOne(id);
+    const readOnlyUrl = buildReadOnlyUrl('safety-observations', details?.observation?.id || id);
+    if (details?.observation) details.observation.readOnlyUrl = readOnlyUrl;
+    return { ...details, readOnlyUrl };
   }
 
   /**
@@ -261,7 +265,7 @@ export class ObservationsController {
     const uId = userId ? parseInt(userId, 10) : undefined;
     const pageNum = page ? parseInt(page, 10) : undefined;
     const limitNum = limit ? parseInt(limit, 10) : undefined;
-    return await this.obsService.findAll({
+    const res: any = await this.obsService.findAll({
       status,
       type,
       riskLevel,
@@ -275,6 +279,12 @@ export class ObservationsController {
       page: pageNum,
       limit: limitNum,
     });
+    if (Array.isArray(res?.data)) {
+      res.data.forEach((obs: any) => {
+        if (obs?.id) obs.readOnlyUrl = buildReadOnlyUrl('safety-observations', obs.id);
+      });
+    }
+    return res;
   }
 
   /**

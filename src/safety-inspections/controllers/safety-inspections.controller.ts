@@ -9,6 +9,7 @@ import { SafetyInspectionPdfService } from '../services/safety-inspection-pdf.se
 import { CreateSafetyInspectionDto } from '../dtos/create-safety-inspection.dto';
 import { UpdateSafetyInspectionDto } from '../dtos/update-safety-inspection.dto';
 import { safetyInspectionMulterConfig } from '../config/multer.config';
+import { buildReadOnlyUrl } from '../../common/utils/readonly-url.util';
 
 function findFileOnDisk(filename: string): string | null {
   if (!filename) return null;
@@ -198,7 +199,7 @@ export class SafetyInspectionsController implements OnModuleInit {
     if (userRole && (userRole.toUpperCase().includes('CONTRACTOR') || userRole.toUpperCase().includes('SUBCONTRACTOR'))) {
       throw new ForbiddenException('Contractors are not permitted to access Safety Inspection');
     }
-    return await this.siService.findAll({
+    const res: any = await this.siService.findAll({
       page: page ? parseInt(page, 10) : 1,
       limit: limit ? parseInt(limit, 10) : 10,
       status,
@@ -210,6 +211,12 @@ export class SafetyInspectionsController implements OnModuleInit {
       dateFrom,
       dateTo,
     });
+    if (Array.isArray(res?.inspections)) {
+      res.inspections.forEach((si: any) => {
+        if (si?.id) si.readOnlyUrl = buildReadOnlyUrl('safety-inspection', si.id);
+      });
+    }
+    return res;
   }
 
   /**
@@ -254,7 +261,10 @@ export class SafetyInspectionsController implements OnModuleInit {
       }
       return res.status(HttpStatus.NOT_FOUND).send('Photo not found on disk');
     }
-    const inspection = await this.siService.findOne(id);
+    const inspection: any = await this.siService.findOne(id);
+    if (inspection?.id) {
+      inspection.readOnlyUrl = buildReadOnlyUrl('safety-inspection', inspection.id);
+    }
     return res.json(inspection);
   }
 
