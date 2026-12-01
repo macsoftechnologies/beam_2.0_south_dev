@@ -54,6 +54,7 @@ export class ObservationsService implements OnModuleInit {
           \`specific_location\` TEXT NULL,
           \`assigned_contractor_id\` INT NULL,
           \`assigned_contractor_name\` VARCHAR(255) NULL,
+          \`sub_contractor\` VARCHAR(255) NULL,
           \`photos\` JSON NULL,
           \`status\` ENUM('OPEN', 'ASSIGNED', 'ACCEPTED', 'REJECTED', 'RESOLVED', 'CLOSED', 'ESCALATED') NOT NULL DEFAULT 'OPEN',
           \`created_by_user_id\` INT NULL,
@@ -89,6 +90,9 @@ export class ObservationsService implements OnModuleInit {
       } catch {}
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`location_map_image\` TEXT NULL;`);
+      } catch {}
+      try {
+        await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`sub_contractor\` VARCHAR(255) NULL;`);
       } catch {}
 
       await this.logRepo.query(`
