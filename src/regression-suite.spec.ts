@@ -677,4 +677,56 @@ describe('BEAM 2.0 Backend Regression & Feature Test Suite', () => {
       });
     });
   }
+
+  describe('TC-BE-07: LocationMapsController Query-Based Preview & Traversal Safety', () => {
+    it('serves valid location map files via query parameter and blocks missing/traversal paths', () => {
+      const fs = require('fs');
+      const path = require('path');
+      const { LocationMapsController } = require('./common/controllers/location-maps.controller');
+      const { findLocationMapFile } = require('./incidents/utils/location-map-storage.util');
+
+      const tmpDir = path.join(process.cwd(), 'uploads', 'location-maps');
+      fs.mkdirSync(tmpDir, { recursive: true });
+      const tmpName = `jest_loc_map_${Date.now()}.jpg`;
+      const tmpFile = path.join(tmpDir, tmpName);
+      fs.writeFileSync(tmpFile, Buffer.from([0xff, 0xd8, 0xff]));
+
+      try {
+        expect(findLocationMapFile(`../../etc/passwd`)).toBeNull();
+        expect(findLocationMapFile(tmpName)).toBe(tmpFile);
+
+        const controller = new LocationMapsController();
+        const makeRes = () => {
+          const r: any = { statusCode: 200, body: null, sentFile: null };
+          r.status = jest.fn((code: number) => {
+            r.statusCode = code;
+            return r;
+          });
+          r.send = jest.fn((b: any) => {
+            r.body = b;
+            return r;
+          });
+          r.sendFile = jest.fn((fp: string) => {
+            r.sentFile = fp;
+            return r;
+          });
+          return r;
+        };
+
+        const okRes = makeRes();
+        controller.getPreview(tmpName, okRes);
+        expect(okRes.sendFile).toHaveBeenCalledWith(tmpFile);
+
+        const badRes = makeRes();
+        controller.getPreview('', badRes);
+        expect(badRes.statusCode).toBe(400);
+
+        const missRes = makeRes();
+        controller.getPreview('../nonexistent_file_999.jpg', missRes);
+        expect(missRes.statusCode).toBe(404);
+      } finally {
+        if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+      }
+    });
+  });
 });

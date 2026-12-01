@@ -40,3 +40,53 @@ export function saveBase64LocationMap(base64OrUrl: string, filenamePrefix: strin
     return base64OrUrl;
   }
 }
+
+/**
+ * Safely resolves a saved location map filename on disk across possible upload directories.
+ * Prevents path traversal by stripping directory segments.
+ */
+export function findLocationMapFile(fileParam: string): string | null {
+  if (!fileParam || typeof fileParam !== 'string') return null;
+  const cleanFilename = fileParam.replace(/\\/g, '/').split('?')[0].split('#')[0].split('/').pop() || '';
+  if (!cleanFilename || cleanFilename === '.' || cleanFilename === '..') return null;
+
+  const bareFilename = cleanFilename.replace(/\.[^/.]+$/, '');
+  const extensions = ['', '.jpg', '.jpeg', '.png', '.webp'];
+
+  const candidateDirs = [
+    path.join(process.cwd(), 'uploads', 'location-maps'),
+    path.join(process.cwd(), 'uploads', 'spot-checks'),
+    path.join(process.cwd(), 'uploads', 'safety-inspections'),
+    path.join(process.cwd(), 'uploads', 'observations'),
+    path.join(process.cwd(), 'uploads', 'incidents'),
+    path.join(process.cwd(), 'uploads'),
+    path.join(__dirname, '..', '..', '..', 'uploads', 'location-maps'),
+    path.join(__dirname, '..', '..', '..', '..', 'uploads', 'location-maps'),
+    path.join(__dirname, '..', '..', '..', 'uploads'),
+  ];
+
+  for (const dir of candidateDirs) {
+    if (!fs.existsSync(dir)) continue;
+
+    const exact = path.join(dir, cleanFilename);
+    if (fs.existsSync(exact) && fs.statSync(exact).isFile()) return exact;
+
+    for (const ext of extensions) {
+      const candidate = path.join(dir, ext ? `${bareFilename}${ext}` : bareFilename);
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
+    }
+
+    try {
+      const files = fs.readdirSync(dir);
+      const matched = files.find((f) => f.toLowerCase() === cleanFilename.toLowerCase());
+      if (matched) {
+        const fullMatched = path.join(dir, matched);
+        if (fs.existsSync(fullMatched) && fs.statSync(fullMatched).isFile()) return fullMatched;
+      }
+    } catch {
+      // ignore unreadable directories
+    }
+  }
+
+  return null;
+}

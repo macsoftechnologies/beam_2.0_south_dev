@@ -22,6 +22,7 @@ import { FloorModule } from './floor/floor.module';
 import { ZonesModule } from './zones/zones.module';
 import { RoomModule } from './room/room.module';
 import { HealthController } from './swagger/health.controller';
+import { LocationMapsController } from './common/controllers/location-maps.controller';
 
 import { Activity } from './activities/entities/activity.entity';
 import { ElectricalWork } from './electrical/entities/electrical.entity';
@@ -162,6 +163,6 @@ import { PublicViewModule } from './public-view/public-view.module';
     SpotChecksModule,
     PublicViewModule,
   ],
-  controllers: [HealthController],
+  controllers: [HealthController, LocationMapsController],
 })
 export class AppModule {}
