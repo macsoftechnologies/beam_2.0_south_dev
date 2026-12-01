@@ -608,6 +608,11 @@ export class ObservationPdfService {
       <td class="lbl">Reported By:</td>
       <td class="val">${obs.createdByUserName || 'Safety Inspector'} (${obs.createdByRole || 'DEPARTMENT'})</td>
     </tr>
+    ${String(obs.subContractor || (obs as any).sub_contractor || '').trim() ? `
+    <tr>
+      <td class="lbl">Sub Contractor:</td>
+      <td class="val" colspan="3">${String(obs.subContractor || (obs as any).sub_contractor || '').trim().replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')}</td>
+    </tr>` : ''}
   </table>
 
   ${locationMapBase64 ? `

@@ -582,6 +582,9 @@ export class IncidentPdfService {
     const building = inc.buildingName || inc.location || 'Main Site Road';
     const specificLoc = inc.specificLocation || 'Entry Point';
     const contractor = inc.contractorsInvolved || inc.contractor || headsUp.contractorsInvolved || 'Give Steel / ATEA';
+    const subContractor = String(inc.subContractor || inc.sub_contractor || headsUp.subContractor || headsUp.sub_contractor || '').trim();
+    const escSubContractor = subContractor.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const subContractorRow = escSubContractor ? `<tr><td class="lbl">Sub Contractor:</td><td class="val" colspan="3">${escSubContractor}</td></tr>` : '';
     const standardCats = [
       'near miss',
       'no treatment',
@@ -2521,6 +2524,7 @@ export class IncidentPdfService {
                 <td class="lbl">Contractor(s) Involved:</td>
                 <td class="val">${contractor}</td>
               </tr>
+              ${subContractorRow}
               <tr>
                 <td class="lbl">Further Investigation:</td>
                 <td class="val">
@@ -2767,6 +2771,7 @@ export class IncidentPdfService {
                       : '<span style="color: #2563eb;">Required (Stage 3 within 7 days)</span>')}</strong>
                 </td>
               </tr>
+              ${subContractorRow}
             </tbody>
           </table>
 
@@ -3186,6 +3191,7 @@ export class IncidentPdfService {
                 <td class="lbl">Contractor Involved:</td>
                 <td class="val">${contractor}</td>
               </tr>
+              ${subContractorRow}
               <tr>
                 <td class="lbl">Category / Classification:</td>
                 <td class="val" colspan="3"><strong>${category}</strong></td>

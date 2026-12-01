@@ -750,4 +750,61 @@ describe('BEAM 2.0 Backend Regression & Feature Test Suite', () => {
       }
     });
   });
+
+  describe('TC-BE-08: Sub Contractor Rendering in Exportable Incident & Observation PDFs', () => {
+    it('includes escaped Sub Contractor in IncidentPdfService and ObservationPdfService HTML when present', async () => {
+      const { IncidentPdfService } = require('./incidents/services/incident-pdf.service');
+      const { ObservationPdfService } = require('./observations/services/observation-pdf.service');
+
+      const incPdf = new IncidentPdfService();
+      const htmlWithSub = (incPdf as any).buildFullHtml({
+        incident: {
+          id: 42,
+          caseNumber: 'INC-2026-0042',
+          title: 'Subcontractor PDF Check',
+          contractorsInvolved: 'Main Contractor Co',
+          subContractor: 'Nordic Rigging <A&B>',
+          stage: 'INVESTIGATION',
+        },
+        headsUp: { title: 'Subcontractor PDF Check', submittedBy: 'Inspector' },
+        initialReport: { submittedBy: 'Inspector' },
+        investigation: { problemStatement: 'Test', submittedBy: 'Lead' },
+        actionItems: [],
+      }, 'all');
+      expect(htmlWithSub).toContain('Sub Contractor:');
+      expect(htmlWithSub).toContain('Nordic Rigging &lt;A&amp;B&gt;');
+
+      const htmlWithoutSub = (incPdf as any).buildFullHtml({
+        incident: { id: 43, caseNumber: 'INC-2026-0043', title: 'No Sub', contractorsInvolved: 'Main Contractor Co' },
+        headsUp: { title: 'No Sub', submittedBy: 'Inspector' },
+        actionItems: [],
+      }, '1');
+      expect(htmlWithoutSub).not.toContain('<td class="lbl">Sub Contractor:</td>');
+
+      const obsPdf = new ObservationPdfService();
+      const obsHtmlWithSub = await (obsPdf as any).buildHtml({
+        id: 77,
+        observationNumber: 'SO-2026-0077',
+        subject: 'Obs Subcontractor Check',
+        assignedContractorName: 'Main Contractor Co',
+        subContractor: 'Nordic Rigging <A&B>',
+        observationType: ObservationType.NEGATIVE,
+        status: ObservationStatus.OPEN,
+        riskLevel: 'MEDIUM',
+      }, []);
+      expect(obsHtmlWithSub).toContain('Sub Contractor:');
+      expect(obsHtmlWithSub).toContain('Nordic Rigging &lt;A&amp;B&gt;');
+
+      const obsHtmlWithoutSub = await (obsPdf as any).buildHtml({
+        id: 78,
+        observationNumber: 'SO-2026-0078',
+        subject: 'Obs No Sub',
+        assignedContractorName: 'Main Contractor Co',
+        observationType: ObservationType.NEGATIVE,
+        status: ObservationStatus.OPEN,
+        riskLevel: 'LOW',
+      }, []);
+      expect(obsHtmlWithoutSub).not.toContain('<td class="lbl">Sub Contractor:</td>');
+    });
+  });
 });
