@@ -52,5 +52,6 @@ export const observationMulterConfig = {
   },
   limits: {
     fileSize: 20 * 1024 * 1024, // 20 MB limit
+    fieldSize: 20 * 1024 * 1024, // Allow base64 locationMapImage in multipart FormData
   },
 };

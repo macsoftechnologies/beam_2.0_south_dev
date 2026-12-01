@@ -16,11 +16,20 @@ import { ObservationStatus, ObservationType } from './observations/entities/obse
 
 function createMockQueryBuilder(results: any[] = []) {
   const calls: Array<{ clause: string; params?: any }> = [];
+  const selectCols: string[] = [];
   const qb: any = {
     calls,
+    selectCols,
     leftJoin: jest.fn().mockReturnThis(),
     leftJoinAndSelect: jest.fn().mockReturnThis(),
-    select: jest.fn().mockReturnThis(),
+    select: jest.fn((cols: any) => {
+      if (Array.isArray(cols)) {
+        selectCols.push(...cols);
+      } else if (typeof cols === 'string') {
+        selectCols.push(cols);
+      }
+      return qb;
+    }),
     where: jest.fn((clause: any, params?: any) => {
       if (typeof clause === 'string') {
         calls.push({ clause, params });
@@ -596,10 +605,16 @@ describe('BEAM 2.0 Backend Regression & Feature Test Suite', () => {
     });
 
     it('supports building suffix, manual participants, and multi-select filters in SafetyInspectionsService', async () => {
-      const qb = createMockQueryBuilder([]);
+      const qb = createMockQueryBuilder([{ id: 8, inspectionNumber: 'SI-2026-0008-MB', status: 'CLOSED' }]);
+      const mockItemRepo: any = {
+        query: jest.fn().mockResolvedValue([]),
+        find: jest.fn().mockResolvedValue([]),
+        create: jest.fn((d) => d),
+        save: jest.fn(async (d) => d),
+      };
       const mockInspRepo: any = {
         query: jest.fn().mockResolvedValue([]),
-        find: jest.fn().mockResolvedValue([{ inspectionNumber: 'SI-2026-0007-MB' }]),
+        find: jest.fn().mockResolvedValue([]),
         findOne: jest.fn().mockResolvedValue({
           id: 8,
           inspectionNumber: 'SI-2026-0008-MB',
@@ -613,8 +628,8 @@ describe('BEAM 2.0 Backend Regression & Feature Test Suite', () => {
       };
       const siService = new SafetyInspectionsService(
         mockInspRepo,
-        { query: jest.fn().mockResolvedValue([]), find: jest.fn().mockResolvedValue([]), create: jest.fn((d) => d), save: jest.fn(async (d) => d) } as any,
-        { query: jest.fn().mockResolvedValue([]), create: jest.fn((d) => d), save: jest.fn(async (d) => d) } as any,
+        mockItemRepo,
+        { query: jest.fn().mockResolvedValue([]), findOne: jest.fn().mockResolvedValue(null), create: jest.fn((d) => d), save: jest.fn(async (d) => d) } as any,
         { find: jest.fn().mockResolvedValue([]) } as any,
       );
 
@@ -632,6 +647,9 @@ describe('BEAM 2.0 Backend Regression & Feature Test Suite', () => {
       const clauses = qb.calls.map((c: any) => c.clause);
       expect(clauses).toContain('(si.buildingName LIKE :bTerm_0 OR si.buildingId = :bId_0)');
       expect(clauses).toContain('si.status IN (:...statuses)');
+      expect(qb.selectCols.length).toBeGreaterThan(0);
+      expect(qb.selectCols).not.toContain('si.locationMapImage');
+      expect(mockItemRepo.find).toHaveBeenCalled();
     });
   });
 
@@ -724,6 +742,9 @@ describe('BEAM 2.0 Backend Regression & Feature Test Suite', () => {
         const missRes = makeRes();
         controller.getPreview('../nonexistent_file_999.jpg', missRes);
         expect(missRes.statusCode).toBe(404);
+
+        const { observationMulterConfig } = require('./observations/config/multer.config');
+        expect(observationMulterConfig.limits.fieldSize).toBeGreaterThanOrEqual(20 * 1024 * 1024);
       } finally {
         if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
       }

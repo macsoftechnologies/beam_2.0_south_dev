@@ -137,6 +137,28 @@ export class SafetyInspectionsService implements OnModuleInit {
   async syncInspectionStatusWithObservations(inspections: SafetyInspection[]): Promise<void> {
     if (!inspections || inspections.length === 0) return;
 
+    const parseIssues = (raw: any): any[] => {
+      if (Array.isArray(raw)) return raw;
+      if (typeof raw === 'string') {
+        try {
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed) ? parsed : [raw];
+        } catch {
+          return [];
+        }
+      }
+      return [];
+    };
+
+    const pendingToCheck: Array<{
+      insp: SafetyInspection;
+      obsIds: number[];
+      obsNumbers: string[];
+    }> = [];
+    const allObsIds = new Set<number>();
+    const allObsNumbers = new Set<string>();
+    const toAutoCloseNoObs: SafetyInspection[] = [];
+
     for (const insp of inspections) {
       if (insp.status === SafetyInspectionStatus.CLOSED || (insp.status as any) === 'COMPLETED' || insp.isCompleted) {
         continue;
@@ -144,105 +166,112 @@ export class SafetyInspectionsService implements OnModuleInit {
 
       const allIssues: any[] = [];
       for (const item of (insp.items || [])) {
-        let rawIssues: any[] = [];
-        if (Array.isArray(item.issues)) {
-          rawIssues = item.issues;
-        } else if (typeof item.issues === 'string') {
-          try {
-            const parsed = JSON.parse(item.issues);
-            rawIssues = Array.isArray(parsed) ? parsed : [item.issues];
-          } catch {
-            rawIssues = [];
-          }
-        }
-        allIssues.push(...rawIssues);
+        allIssues.push(...parseIssues(item.issues));
       }
 
       if (allIssues.length === 0) {
-        insp.status = SafetyInspectionStatus.CLOSED;
-        insp.isCompleted = true;
-        await this.inspectionRepo.update(insp.id, {
-          status: SafetyInspectionStatus.CLOSED,
-          isCompleted: true,
-        });
-
-        const lastLog = await this.actionLogRepo.findOne({
-          where: { inspectionId: insp.id },
-          order: { id: 'DESC' },
-        });
-        if (!lastLog || lastLog.actionType !== InspectionActionType.CLOSED) {
-          const closeLog = this.actionLogRepo.create({
-            inspectionId: insp.id,
-            actionType: InspectionActionType.CLOSED,
-            performedByUserId: insp.createdByUserId || undefined,
-            performedByUserName: insp.createdByUserName || 'Safety Inspector',
-            performedByUserRole: insp.createdByRole || 'DEPARTMENT',
-            remarks: 'Inspection automatically closed (no attached observations)',
-          });
-          await this.actionLogRepo.save(closeLog);
-        }
-
-        this.logger.log(`Auto-synced Safety Inspection ${insp.inspectionNumber || insp.id} to CLOSED (no attached observations)`);
+        toAutoCloseNoObs.push(insp);
         continue;
       }
 
       const obsIds: number[] = [];
       const obsNumbers: string[] = [];
-
       for (const iss of allIssues) {
         if (!iss) continue;
         const oId = iss.observationId || (typeof iss.id === 'number' ? iss.id : (!isNaN(Number(iss.id)) ? Number(iss.id) : null));
-        if (oId) obsIds.push(Number(oId));
-        const oNum = iss.observationNumber || (typeof iss.id === 'string' && iss.id.startsWith('SO-') ? iss.id : null);
-        if (oNum) obsNumbers.push(String(oNum).trim());
-      }
-
-      if (obsIds.length === 0 && obsNumbers.length === 0) {
-        continue;
-      }
-
-      try {
-        const whereConditions: any[] = [];
-        if (obsIds.length > 0) whereConditions.push({ id: In(obsIds) });
-        if (obsNumbers.length > 0) whereConditions.push({ observationNumber: In(obsNumbers) });
-
-        const foundObs = await this.obsRepo.find({
-          where: whereConditions,
-          select: { id: true, observationNumber: true, status: true },
-        });
-
-        if (foundObs.length > 0) {
-          const allClosed = foundObs.every((o) => String(o.status).toUpperCase() === 'CLOSED');
-          if (allClosed) {
-            insp.status = SafetyInspectionStatus.CLOSED;
-            insp.isCompleted = true;
-            await this.inspectionRepo.update(insp.id, {
-              status: SafetyInspectionStatus.CLOSED,
-              isCompleted: true,
-            });
-
-            const lastLog = await this.actionLogRepo.findOne({
-              where: { inspectionId: insp.id },
-              order: { id: 'DESC' },
-            });
-            if (!lastLog || lastLog.actionType !== InspectionActionType.CLOSED) {
-              const closeLog = this.actionLogRepo.create({
-                inspectionId: insp.id,
-                actionType: InspectionActionType.CLOSED,
-                performedByUserId: insp.createdByUserId || undefined,
-                performedByUserName: 'System Auto-sync',
-                performedByUserRole: 'SYSTEM',
-                remarks: 'Inspection automatically closed (all attached observations resolved & closed)',
-              });
-              await this.actionLogRepo.save(closeLog);
-            }
-
-            this.logger.log(`Auto-synced Safety Inspection ${insp.inspectionNumber || insp.id} to CLOSED (all observations closed)`);
-          }
+        if (oId) {
+          obsIds.push(Number(oId));
+          allObsIds.add(Number(oId));
         }
-      } catch (err: any) {
-        this.logger.warn(`Failed to sync observation statuses for inspection ${insp.id}: ${err?.message || err}`);
+        const oNum = iss.observationNumber || (typeof iss.id === 'string' && iss.id.startsWith('SO-') ? iss.id : null);
+        if (oNum) {
+          const trimmed = String(oNum).trim();
+          obsNumbers.push(trimmed);
+          allObsNumbers.add(trimmed);
+        }
       }
+
+      if (obsIds.length > 0 || obsNumbers.length > 0) {
+        pendingToCheck.push({ insp, obsIds, obsNumbers });
+      }
+    }
+
+    const markClosed = async (insp: SafetyInspection, remarks: string, actorName: string, actorRole: string) => {
+      insp.status = SafetyInspectionStatus.CLOSED;
+      insp.isCompleted = true;
+      await this.inspectionRepo.update(insp.id, {
+        status: SafetyInspectionStatus.CLOSED,
+        isCompleted: true,
+      });
+
+      const lastLog = await this.actionLogRepo.findOne({
+        where: { inspectionId: insp.id },
+        order: { id: 'DESC' },
+      });
+      if (!lastLog || lastLog.actionType !== InspectionActionType.CLOSED) {
+        const closeLog = this.actionLogRepo.create({
+          inspectionId: insp.id,
+          actionType: InspectionActionType.CLOSED,
+          performedByUserId: insp.createdByUserId || undefined,
+          performedByUserName: actorName,
+          performedByUserRole: actorRole,
+          remarks,
+        });
+        await this.actionLogRepo.save(closeLog);
+      }
+    };
+
+    for (const insp of toAutoCloseNoObs) {
+      await markClosed(
+        insp,
+        'Inspection automatically closed (no attached observations)',
+        insp.createdByUserName || 'Safety Inspector',
+        insp.createdByRole || 'DEPARTMENT',
+      );
+      this.logger.log(`Auto-synced Safety Inspection ${insp.inspectionNumber || insp.id} to CLOSED (no attached observations)`);
+    }
+
+    if (pendingToCheck.length === 0) return;
+
+    try {
+      const whereConditions: any[] = [];
+      if (allObsIds.size > 0) whereConditions.push({ id: In(Array.from(allObsIds)) });
+      if (allObsNumbers.size > 0) whereConditions.push({ observationNumber: In(Array.from(allObsNumbers)) });
+      if (whereConditions.length === 0) return;
+
+      const foundObs = await this.obsRepo.find({
+        where: whereConditions,
+        select: { id: true, observationNumber: true, status: true },
+      });
+
+      const obsById = new Map<number, string>();
+      const obsByNum = new Map<string, string>();
+      for (const o of foundObs) {
+        const st = String(o.status || '').toUpperCase();
+        if (o.id) obsById.set(Number(o.id), st);
+        if (o.observationNumber) obsByNum.set(String(o.observationNumber).trim(), st);
+      }
+
+      for (const entry of pendingToCheck) {
+        const matchedStatuses: string[] = [];
+        for (const oid of entry.obsIds) {
+          if (obsById.has(oid)) matchedStatuses.push(obsById.get(oid)!);
+        }
+        for (const onum of entry.obsNumbers) {
+          if (obsByNum.has(onum)) matchedStatuses.push(obsByNum.get(onum)!);
+        }
+        if (matchedStatuses.length > 0 && matchedStatuses.every((st) => st === 'CLOSED')) {
+          await markClosed(
+            entry.insp,
+            'Inspection automatically closed (all attached observations resolved & closed)',
+            'System Auto-sync',
+            'SYSTEM',
+          );
+          this.logger.log(`Auto-synced Safety Inspection ${entry.insp.inspectionNumber || entry.insp.id} to CLOSED (all observations closed)`);
+        }
+      }
+    } catch (err: any) {
+      this.logger.warn(`Failed to batch-sync observation statuses for inspections: ${err?.message || err}`);
     }
   }
 
@@ -253,10 +282,32 @@ export class SafetyInspectionsService implements OnModuleInit {
           { status: SafetyInspectionStatus.IN_PROGRESS },
           { status: SafetyInspectionStatus.DRAFT },
         ],
-        relations: { items: true },
+        select: {
+          id: true,
+          inspectionNumber: true,
+          status: true,
+          isCompleted: true,
+          createdByUserId: true,
+          createdByUserName: true,
+          createdByRole: true,
+        },
+        loadEagerRelations: false,
       });
 
       if (openInspections.length > 0) {
+        const ids = openInspections.map((i) => i.id);
+        const lightItems = await this.itemRepo.find({
+          where: { inspectionId: In(ids) },
+          select: { id: true, inspectionId: true, itemIndex: true, issues: true },
+        });
+        const itemsByInsp = new Map<number, SafetyInspectionItem[]>();
+        for (const itm of lightItems) {
+          if (!itemsByInsp.has(itm.inspectionId)) itemsByInsp.set(itm.inspectionId, []);
+          itemsByInsp.get(itm.inspectionId)!.push(itm);
+        }
+        openInspections.forEach((insp) => {
+          insp.items = itemsByInsp.get(insp.id) || [];
+        });
         await this.syncInspectionStatusWithObservations(openInspections);
       }
     } catch (err: any) {
@@ -617,7 +668,31 @@ export class SafetyInspectionsService implements OnModuleInit {
     const skip = (page - 1) * limit;
 
     const qb = this.inspectionRepo.createQueryBuilder('si')
-      .leftJoinAndSelect('si.items', 'items')
+      .select([
+        'si.id',
+        'si.inspectionNumber',
+        'si.projectName',
+        'si.projectId',
+        'si.projectNo',
+        'si.buildingId',
+        'si.buildingName',
+        'si.floorLevel',
+        'si.specificLocation',
+        'si.selectedRooms',
+        'si.inspectionDate',
+        'si.performedBy',
+        'si.participants',
+        'si.status',
+        'si.isCompleted',
+        'si.score',
+        'si.summaryCounts',
+        'si.createdByUserId',
+        'si.createdByUserName',
+        'si.createdByRole',
+        'si.modifiedByUserName',
+        'si.createdTime',
+        'si.updatedTime',
+      ])
       .orderBy('si.createdTime', 'DESC');
 
     if (query.status && query.status.trim() !== '') {
@@ -717,15 +792,26 @@ export class SafetyInspectionsService implements OnModuleInit {
 
     const [inspections, total] = await qb.skip(skip).take(limit).getManyAndCount();
 
-    // Auto-sync inspection statuses based on linked observation statuses
-    await this.syncInspectionStatusWithObservations(inspections);
-
-    // Ensure items in each inspection are ordered by itemIndex
-    inspections.forEach((insp) => {
-      if (insp.items) {
-        insp.items.sort((a, b) => a.itemIndex - b.itemIndex);
+    // Load only lightweight item metadata/issues for the paginated page (exclude base64/photo blobs)
+    if (inspections.length > 0) {
+      const inspIds = inspections.map((i) => i.id);
+      const lightItems = await this.itemRepo.find({
+        where: { inspectionId: In(inspIds) },
+        select: { id: true, inspectionId: true, itemIndex: true, categoryName: true, status: true, issues: true },
+        order: { itemIndex: 'ASC' },
+      });
+      const itemsMap = new Map<number, SafetyInspectionItem[]>();
+      for (const itm of lightItems) {
+        if (!itemsMap.has(itm.inspectionId)) itemsMap.set(itm.inspectionId, []);
+        itemsMap.get(itm.inspectionId)!.push(itm);
       }
-    });
+      inspections.forEach((insp) => {
+        insp.items = (itemsMap.get(insp.id) || []).sort((a, b) => a.itemIndex - b.itemIndex);
+      });
+    }
+
+    // Auto-sync inspection statuses based on linked observation statuses (batched)
+    await this.syncInspectionStatusWithObservations(inspections);
 
     const totalPages = Math.ceil(total / limit);
 
@@ -1113,6 +1199,7 @@ export class SafetyInspectionsService implements OnModuleInit {
     const closedInspections = await this.inspectionRepo.find({
       where: [{ status: SafetyInspectionStatus.CLOSED }, { status: 'COMPLETED' as any }],
       select: { score: true },
+      loadEagerRelations: false,
     });
 
     let averageScore = 85;
@@ -1144,10 +1231,30 @@ export class SafetyInspectionsService implements OnModuleInit {
       });
     }
 
-    // Recent 5 inspections
+    // Recent 5 inspections (exclude heavy items/locationMapImage/selectedZones for fast dashboard load)
     const recentInspections = await this.inspectionRepo.find({
+      select: {
+        id: true,
+        inspectionNumber: true,
+        buildingId: true,
+        buildingName: true,
+        floorLevel: true,
+        specificLocation: true,
+        selectedRooms: true,
+        inspectionDate: true,
+        performedBy: true,
+        status: true,
+        isCompleted: true,
+        score: true,
+        summaryCounts: true,
+        createdByUserName: true,
+        modifiedByUserName: true,
+        createdTime: true,
+        updatedTime: true,
+      },
       order: { createdTime: 'DESC' },
       take: 5,
+      loadEagerRelations: false,
     });
 
     return {

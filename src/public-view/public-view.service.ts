@@ -235,7 +235,10 @@ export class PublicViewService {
     }
 
     if (module === 'safety-observations') {
-      const contractors = await this.subcontractorRepo.find();
+      const [contractors, buildings] = await Promise.all([
+        this.subcontractorRepo.find(),
+        this.buildingRepo.find(),
+      ]);
       return {
         statusCode: 200,
         module,
@@ -245,6 +248,7 @@ export class PublicViewService {
         data,
         lookups: {
           contractors,
+          buildings,
         },
       };
     }
@@ -284,6 +288,7 @@ export class PublicViewService {
         }),
       );
 
+      const buildings = await this.buildingRepo.find();
       return {
         statusCode: 200,
         module,
@@ -292,9 +297,13 @@ export class PublicViewService {
         readOnlyUrl: buildReadOnlyUrl(module, canonicalId),
         data,
         linkedObservations,
+        lookups: {
+          buildings,
+        },
       };
     }
 
+    const buildings = await this.buildingRepo.find();
     return {
       statusCode: 200,
       module,
@@ -302,6 +311,9 @@ export class PublicViewService {
       readOnly: true,
       readOnlyUrl: buildReadOnlyUrl(module, canonicalId),
       data,
+      lookups: {
+        buildings,
+      },
     };
   }
 
