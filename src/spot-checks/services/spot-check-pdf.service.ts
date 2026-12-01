@@ -812,6 +812,12 @@ export class SpotCheckPdfService {
                 <td class="lbl" style="width: 18%;">Company</td>
                 <td class="val" style="width: 32%;">${sc.foremanCompany || '-'}</td>
               </tr>
+              ${sc.foremanSubContractor ? `
+              <tr>
+                <td class="lbl">Sub Contractor</td>
+                <td class="val" colspan="3">${sc.foremanSubContractor}</td>
+              </tr>
+              ` : ''}
               <tr>
                 <td class="lbl">Date</td>
                 <td class="val">${this.formatDate(sc.foremanDate)}</td>

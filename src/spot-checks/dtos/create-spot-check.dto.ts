@@ -172,6 +172,10 @@ export class CreateSpotCheckDto {
 
   @IsOptional()
   @IsString()
+  foremanSubContractor?: string;
+
+  @IsOptional()
+  @IsString()
   foremanDate?: string;
 
   @IsOptional()

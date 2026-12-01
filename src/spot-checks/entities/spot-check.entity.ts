@@ -146,6 +146,9 @@ export class SpotCheck {
   @Column({ name: 'foreman_company', type: 'varchar', length: 255, nullable: true })
   foremanCompany?: string;
 
+  @Column({ name: 'foreman_sub_contractor', type: 'varchar', length: 255, nullable: true })
+  foremanSubContractor?: string | null;
+
   @Column({ name: 'foreman_date', type: 'date', nullable: true })
   foremanDate?: string;
 

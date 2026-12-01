@@ -64,6 +64,7 @@ export class SpotChecksService implements OnModuleInit {
           \`corrective_actions\` JSON NULL,
           \`foreman_name\` VARCHAR(255) NULL,
           \`foreman_company\` VARCHAR(255) NULL,
+          \`foreman_sub_contractor\` VARCHAR(255) NULL,
           \`foreman_date\` DATE NULL,
           \`foreman_signature\` LONGTEXT NULL,
           \`attachments\` JSON NULL,
@@ -86,6 +87,10 @@ export class SpotChecksService implements OnModuleInit {
 
       try {
         await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` ADD COLUMN \`sub_contractor\` VARCHAR(255) NULL;`);
+      } catch {}
+
+      try {
+        await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` ADD COLUMN \`foreman_sub_contractor\` VARCHAR(255) NULL;`);
       } catch {}
 
       this.logger.log('✅ Spot Checks table auto-initialization check completed successfully.');
@@ -228,6 +233,7 @@ export class SpotChecksService implements OnModuleInit {
 
       foremanName: this.sanitizeString(dto.foremanName),
       foremanCompany: this.sanitizeString(dto.foremanCompany),
+      foremanSubContractor: this.sanitizeString(dto.foremanSubContractor),
       foremanDate: this.sanitizeDate(dto.foremanDate),
       foremanSignature: this.sanitizeString(dto.foremanSignature),
       attachments,
@@ -418,6 +424,7 @@ export class SpotChecksService implements OnModuleInit {
       'sc.correctiveActions',
       'sc.foremanName',
       'sc.foremanCompany',
+      'sc.foremanSubContractor',
       'sc.foremanDate',
       'sc.inspectorName',
       'sc.inspectorCompany',
@@ -488,6 +495,7 @@ export class SpotChecksService implements OnModuleInit {
       ...dto,
       date: dto.date !== undefined ? (this.sanitizeDate(dto.date) || existing.date) : existing.date,
       briefingDate: dto.briefingDate !== undefined ? this.sanitizeDate(dto.briefingDate) : existing.briefingDate,
+      foremanSubContractor: dto.foremanSubContractor !== undefined ? (this.sanitizeString(dto.foremanSubContractor) ?? null) : existing.foremanSubContractor,
       foremanDate: dto.foremanDate !== undefined ? this.sanitizeDate(dto.foremanDate) : existing.foremanDate,
       inspectorDate: dto.inspectorDate !== undefined ? (this.sanitizeDate(dto.inspectorDate) || existing.inspectorDate) : existing.inspectorDate,
       selectedRooms: existing.selectedRooms,

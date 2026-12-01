@@ -572,16 +572,22 @@ describe('BEAM 2.0 Backend Regression & Feature Test Suite', () => {
       expect(
         mockRepo.query.mock.calls.some((c: any[]) => String(c[0]).includes('ALTER TABLE `spot_checks` ADD COLUMN `sub_contractor`')),
       ).toBe(true);
+      expect(
+        mockRepo.query.mock.calls.some((c: any[]) => String(c[0]).includes('ALTER TABLE `spot_checks` ADD COLUMN `foreman_sub_contractor`')),
+      ).toBe(true);
 
       const created = await scService.create({
         buildingName: 'JG',
         activityName: 'Working at height',
         companyInvolved: 'Bilfinger',
         subContractor: 'Apex Sub',
+        foremanCompany: 'Bilfinger',
+        foremanSubContractor: 'Foreman Apex Sub',
         createdByRole: 'DEPARTMENT',
       } as any);
       expect(created.spotCheckRef).toBe('SC-2026-0005-JG');
       expect(created.subContractor).toBe('Apex Sub');
+      expect(created.foremanSubContractor).toBe('Foreman Apex Sub');
 
       await scService.findAll({ building: 'MA,JG', compliance: 'Yes,No', contractor: 'Bilfinger,NNE' });
       const clauses = qb.calls.map((c: any) => c.clause);
