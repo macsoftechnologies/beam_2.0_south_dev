@@ -15,6 +15,7 @@ import { EmailService } from './services/email.service';
 import { SmsService } from './services/sms.service';
 import { IncidentPdfService } from '../incidents/services/incident-pdf.service';
 import { IncidentsService } from '../incidents/services/incidents.service';
+import { escapeHtmlText, resolveProjectSiteName } from '../common/utils/project-site.util';
 
 @Injectable()
 export class NotificationsService {
@@ -441,43 +442,45 @@ export class NotificationsService {
 
   private hasSOContractorModuleAccess(rawModuleAccess?: string | null, rawUserType?: string | null): boolean {
     const modAccess = (rawModuleAccess || '').toLowerCase().trim();
-    const userType = (rawUserType || '').toLowerCase();
-    const isContractorUserType = userType.includes('subcontractor') || userType.includes('contractor');
-
-    if (modAccess) {
-      if (
-        modAccess.includes('safety-observations:subcontractor') ||
-        modAccess.includes('safety-observations:contractor') ||
-        modAccess.includes('safety-observation:subcontractor') ||
-        modAccess.includes('safety-observation:contractor') ||
-        modAccess.includes('observations:subcontractor') ||
-        modAccess.includes('observations:contractor') ||
-        /"safety-observations"\s*:\s*"(subcontractor|contractor)"/i.test(modAccess)
-      ) {
-        return true;
-      }
-
-      if (
-        modAccess.includes('safety-observations:') ||
-        modAccess.includes('safety-observation:') ||
-        modAccess.includes('observations:') ||
-        /"safety-observations"\s*:/i.test(modAccess)
-      ) {
-        return false;
-      }
-
-      if (
-        modAccess.includes('safety-observations') ||
-        modAccess.includes('safety-observation') ||
-        modAccess.includes('observations')
-      ) {
-        return isContractorUserType;
-      }
-
+    if (!modAccess) {
       return false;
     }
 
-    return isContractorUserType;
+    const userType = (rawUserType || '').toLowerCase();
+    const isContractorUserType = userType.includes('subcontractor') || userType.includes('contractor');
+
+    if (
+      modAccess.includes('safety-observations:subcontractor') ||
+      modAccess.includes('safety-observations:contractor') ||
+      modAccess.includes('safety-observation:subcontractor') ||
+      modAccess.includes('safety-observation:contractor') ||
+      modAccess.includes('observations:subcontractor') ||
+      modAccess.includes('observations:contractor') ||
+      /"safety-observations"\s*:\s*"(subcontractor|contractor)"/i.test(modAccess) ||
+      /"safety-observation"\s*:\s*"(subcontractor|contractor)"/i.test(modAccess)
+    ) {
+      return true;
+    }
+
+    if (
+      modAccess.includes('safety-observations:') ||
+      modAccess.includes('safety-observation:') ||
+      modAccess.includes('observations:') ||
+      /"safety-observations"\s*:/i.test(modAccess) ||
+      /"safety-observation"\s*:/i.test(modAccess)
+    ) {
+      return false;
+    }
+
+    const tokens = modAccess
+      .split(/[\s,;]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (tokens.includes('safety-observations') || tokens.includes('safety-observation') || tokens.includes('observations')) {
+      return isContractorUserType;
+    }
+
+    return false;
   }
 
   private async isObservationActorContractor(
@@ -563,16 +566,10 @@ export class NotificationsService {
 
     try {
       if (!resolvedSubId && resolvedName) {
-        let subs = await this.userRepo.query(
+        const subs = await this.userRepo.query(
           `SELECT id, subContractorName FROM subcontractors WHERE LOWER(TRIM(subContractorName)) = LOWER(TRIM(?)) LIMIT 1`,
           [resolvedName],
         );
-        if (!subs || subs.length === 0) {
-          subs = await this.userRepo.query(
-            `SELECT id, subContractorName FROM subcontractors WHERE subContractorName LIKE ? LIMIT 1`,
-            [`%${resolvedName}%`],
-          );
-        }
         if (subs && subs.length > 0) {
           resolvedSubId = Number(subs[0].id);
           resolvedName = subs[0].subContractorName;
@@ -582,7 +579,7 @@ export class NotificationsService {
           `SELECT id, subContractorName FROM subcontractors WHERE id = ? LIMIT 1`,
           [resolvedSubId],
         );
-        if (subs && subs.length > 0) {
+        if (subs && subs.length > 0 && subs[0].subContractorName) {
           resolvedName = subs[0].subContractorName;
         }
       }
@@ -596,7 +593,6 @@ export class NotificationsService {
       }
 
       const effectiveSubId = resolvedSubId && resolvedSubId > 0 ? resolvedSubId : -1;
-      const useLikeFallback = !resolvedSubId && resolvedName ? 1 : 0;
 
       const rows = await this.userRepo.query(
         `
@@ -606,6 +602,7 @@ export class NotificationsService {
           u.userType,
           u.typeId,
           e.id AS empId,
+          e.departId,
           e.employeeName,
           e.companyName,
           e.subContId,
@@ -615,30 +612,38 @@ export class NotificationsService {
           e.email,
           e.phonenumber
         FROM users u
-        LEFT JOIN employees e ON u.empId = e.id OR u.username = e.username
-        LEFT JOIN subcontractors s ON e.subContId = s.id OR u.typeId = s.id
+        LEFT JOIN employees e ON (u.empId IS NOT NULL AND e.id = u.empId)
+          OR (u.empId IS NULL AND u.username IS NOT NULL AND u.username != '' AND e.username = u.username)
+        LEFT JOIN subcontractors s ON s.id = (
+          CASE
+            WHEN e.subContId IS NOT NULL AND e.subContId > 0 THEN e.subContId
+            WHEN (e.departId IS NULL OR e.departId = 0)
+              AND u.typeId IS NOT NULL AND u.typeId > 0
+              AND LOWER(COALESCE(u.userType, '')) NOT LIKE '%department%'
+              AND (LOWER(COALESCE(u.userType, '')) LIKE '%subcontractor%' OR LOWER(COALESCE(u.userType, '')) LIKE '%contractor%')
+              THEN u.typeId
+            ELSE NULL
+          END
+        )
         WHERE (
-          (e.subContId IS NOT NULL AND e.subContId = ?)
-          OR (s.id IS NOT NULL AND s.id = ?)
-          OR (u.typeId IS NOT NULL AND u.typeId = ? AND (LOWER(COALESCE(u.userType, '')) LIKE '%subcontractor%' OR LOWER(COALESCE(u.userType, '')) LIKE '%contractor%'))
+          (s.id IS NOT NULL AND s.id = ?)
           OR (s.subContractorName IS NOT NULL AND LOWER(TRIM(s.subContractorName)) = LOWER(TRIM(?)))
-          OR (e.companyName IS NOT NULL AND LOWER(TRIM(e.companyName)) = LOWER(TRIM(?)))
-          OR (? = 1 AND s.subContractorName IS NOT NULL AND s.subContractorName LIKE ?)
-          OR (? = 1 AND e.companyName IS NOT NULL AND e.companyName LIKE ?)
+          OR (
+            s.id IS NULL
+            AND (e.subContId IS NULL OR e.subContId = 0)
+            AND e.companyName IS NOT NULL
+            AND LOWER(TRIM(e.companyName)) = LOWER(TRIM(?))
+          )
         )
       `,
         [
           effectiveSubId,
-          effectiveSubId,
-          effectiveSubId,
           resolvedName || '',
           resolvedName || '',
-          useLikeFallback,
-          resolvedName ? `%${resolvedName}%` : '',
-          useLikeFallback,
-          resolvedName ? `%${resolvedName}%` : '',
         ],
       );
+
+      const normalizedResolvedName = (resolvedName || '').trim().toLowerCase();
 
       for (const r of rows) {
         if (!r || r.userId === null || r.userId === undefined) continue;
@@ -654,10 +659,54 @@ export class NotificationsService {
           continue;
         }
 
+        // Resolve user's authoritative subcontractor ID (do not treat departId/mixed-role typeId as subcontractor ID)
+        const userTypeLower = String(r.userType || '').toLowerCase();
+        const hasEmpSubContId = r.subContId !== null && r.subContId !== undefined && !isNaN(Number(r.subContId)) && Number(r.subContId) > 0;
+        const hasDepartId = r.departId !== null && r.departId !== undefined && !isNaN(Number(r.departId)) && Number(r.departId) > 0;
+        const canFallbackTypeId =
+          !hasEmpSubContId &&
+          !hasDepartId &&
+          !userTypeLower.includes('department') &&
+          (userTypeLower.includes('subcontractor') || userTypeLower.includes('contractor')) &&
+          r.typeId !== null &&
+          r.typeId !== undefined &&
+          !isNaN(Number(r.typeId)) &&
+          Number(r.typeId) > 0;
+
+        const userSubId = hasEmpSubContId ? Number(r.subContId) : (canFallbackTypeId ? Number(r.typeId) : null);
+        const userSubName = String(r.subContractorName || '').trim();
+        const userCompanyName = String(r.companyName || '').trim();
+
+        // Reject if user's contractor ID disagrees with the observation's assigned contractor ID
+        if (resolvedSubId && userSubId !== null && userSubId !== resolvedSubId) {
+          continue;
+        }
+
+        // Reject if the observation has a contractor ID and the user has neither a matching subContId nor an exact companyName match
+        if (resolvedSubId && userSubId === null) {
+          const empCompNorm = userCompanyName.toLowerCase();
+          if (!normalizedResolvedName || empCompNorm !== normalizedResolvedName || this.isDepartmentCompanyName(userCompanyName)) {
+            continue;
+          }
+        }
+
+        // Reject if the user's subcontractor company name disagrees with the assigned company name
+        if (normalizedResolvedName) {
+          if (userSubName) {
+            if (this.isDepartmentCompanyName(userSubName) || userSubName.toLowerCase() !== normalizedResolvedName) {
+              continue;
+            }
+          } else if (userSubId === null) {
+            if (!userCompanyName || this.isDepartmentCompanyName(userCompanyName) || userCompanyName.toLowerCase() !== normalizedResolvedName) {
+              continue;
+            }
+          }
+        }
+
         const email = r.email || (r.username && r.username.includes('@') ? r.username : undefined);
         const phone = r.phonenumber || undefined;
         const name = r.employeeName || r.username;
-        const comp = r.subContractorName || r.companyName || resolvedName;
+        const comp = userSubName || userCompanyName || resolvedName;
 
         if (!userMap.has(uId)) {
           userMap.set(uId, {
@@ -696,6 +745,13 @@ export class NotificationsService {
   }
 
   /**
+   * Helper to resolve active project site name (e.g. M3 South, M3 North, M3 Infrastructure).
+   */
+  getProjectSiteName(): string {
+    return (this.emailService as any)?.getProjectSiteName?.() || resolveProjectSiteName();
+  }
+
+  /**
    * Helper to construct branded HTML email for Safety Observations.
    */
   buildObservationEmailHtml(options: {
@@ -715,6 +771,8 @@ export class NotificationsService {
     extraRows?: Array<{ label: string; value: string }>;
   }): string {
     const observationLink = this.getObservationDirectLink(options.observationId);
+    const projectSiteName = this.getProjectSiteName();
+    const safeProjectSiteName = escapeHtmlText(projectSiteName);
     const badgeBg = options.badgeColor || '#fee2e2';
     const badgeFg = options.badgeTextColor || '#991b1b';
     const borderCol = options.borderColor || '#ef4444';
@@ -747,7 +805,7 @@ export class NotificationsService {
                     <table width="100%" cellpadding="0" cellspacing="0">
                       <tr>
                         <td>
-                          <div style="font-size: 13px; font-weight: 700; color: #38bdf8; letter-spacing: 1px; text-transform: uppercase;">BEAM 2.0 • HSE System</div>
+                          <div style="font-size: 13px; font-weight: 700; color: #38bdf8; letter-spacing: 1px; text-transform: uppercase;">BEAM 2.0 • ${safeProjectSiteName} • HSE System</div>
                           <div style="font-size: 18px; font-weight: 700; color: #ffffff; margin-top: 4px;">Safety Observation Alert</div>
                         </td>
                         <td align="right">
@@ -767,6 +825,10 @@ export class NotificationsService {
                     </div>
 
                     <table width="100%" cellpadding="0" cellspacing="0" style="font-size: 13.5px; border-top: 1px solid #f1f5f9; border-bottom: 1px solid #f1f5f9; margin-bottom: 24px;">
+                      <tr>
+                        <td style="padding: 7px 0; color: #64748b; font-weight: 600; width: 150px; vertical-align: top;">Project Site:</td>
+                        <td style="padding: 7px 0; color: #0f172a; font-weight: 700;">${safeProjectSiteName}</td>
+                      </tr>
                       <tr>
                         <td style="padding: 7px 0; color: #64748b; font-weight: 600; width: 150px; vertical-align: top;">Observation Ref:</td>
                         <td style="padding: 7px 0; color: #0f172a; font-weight: 700; font-family: monospace;">${options.observationNumber}</td>
@@ -912,9 +974,11 @@ export class NotificationsService {
             console.error(`[Notification] In-app notification error to ${rx.id} for escalated observation:`, err);
           });
 
+          const projectSiteName = this.getProjectSiteName();
+
           // 2. Email Dispatch with Direct Incident Link
           if (rx.email) {
-            const emailSubject = `Incident Alert: Observation ${observation.observationNumber} Escalated to Incident ${extraData?.incidentCaseNumber || ''} (${rx.companyName || contractorName})`;
+            const emailSubject = `[${projectSiteName}] Incident Alert: Observation ${observation.observationNumber} Escalated to Incident ${extraData?.incidentCaseNumber || ''} (${rx.companyName || contractorName})`;
             const emailHtml = this.buildIncidentEmailHtml({
               title,
               message,
@@ -938,7 +1002,7 @@ export class NotificationsService {
             await this.emailService.sendEmail({
               to: rx.email,
               subject: emailSubject,
-              text: `${title}\n\n${message}\n\nIncident: ${extraData?.incidentCaseNumber || ''}\nObservation: ${observation.observationNumber}\nCompany Involved: ${rx.companyName || contractorName}\nEscalated By: ${actorDisplayName}${extraRemarks ? `\nReason: ${extraRemarks}` : ''}\n\nView Incident Details:\n${incidentLink}`,
+              text: `${title}\n\n${message}\n\nProject Site: ${projectSiteName}\nIncident: ${extraData?.incidentCaseNumber || ''}\nObservation: ${observation.observationNumber}\nCompany Involved: ${rx.companyName || contractorName}\nEscalated By: ${actorDisplayName}${extraRemarks ? `\nReason: ${extraRemarks}` : ''}\n\nView Incident Details:\n${incidentLink}`,
               html: emailHtml,
             }).catch(emailErr => {
               console.error(`[Notification] Email error to ${rx.email} for escalated observation ${observation.observationNumber}:`, emailErr);
@@ -949,7 +1013,7 @@ export class NotificationsService {
 
           // 3. SMS Dispatch
           if (rx.phone) {
-            const smsText = `Safety Alert: Observation ${observation.observationNumber} involving ${rx.companyName || contractorName} escalated to Incident ${extraData?.incidentCaseNumber || ''} by ${actorDisplayName}.${extraRemarks ? ` Reason: ${extraRemarks}.` : ''} Link: ${incidentLink}`;
+            const smsText = `[${projectSiteName}] Safety Alert: Observation ${observation.observationNumber} involving ${rx.companyName || contractorName} escalated to Incident ${extraData?.incidentCaseNumber || ''} by ${actorDisplayName}.${extraRemarks ? ` Reason: ${extraRemarks}.` : ''} Link: ${incidentLink}`;
             await this.smsService.sendSms(rx.phone, smsText).catch(smsErr => {
               console.error(`[Notification] SMS error to ${rx.phone} for escalated observation ${observation.observationNumber}:`, smsErr);
             });
@@ -1068,7 +1132,7 @@ export class NotificationsService {
       const contactsMap = await this.resolveLiveUserContacts(uniqueRecipients.map(u => u.id));
 
       for (const rx of uniqueRecipients) {
-        if (actorUserId && rx.id === actorUserId) {
+        if (actorUserId !== undefined && actorUserId !== null && rx.id === actorUserId) {
           continue;
         }
 
@@ -1078,7 +1142,7 @@ export class NotificationsService {
         await this.notificationRepo.save(
           this.notificationRepo.create({
             receiverUserId: rx.id,
-            senderUserId: actorUserId || undefined,
+            senderUserId: (actorUserId !== undefined && actorUserId !== null) ? actorUserId : undefined,
             companyId: contractorId || undefined,
             notificationType: notifType,
             permitStatus: actionType,
@@ -1121,13 +1185,7 @@ export class NotificationsService {
         String(observation.observationType || '').toUpperCase() !== 'POSITIVE';
 
       if (shouldSendExternalAlerts) {
-        const dispatchUsers =
-          resolvedContractorUsers.length > 0
-            ? resolvedContractorUsers
-            : await this.getContractorUsersForSafetyObservationsByCompany(
-                matchedContractorName || contractorName,
-                contractorId ?? undefined,
-              );
+        const dispatchUsers = resolvedContractorUsers;
 
         console.log(
           `[Notification] Dispatching observation ${actionType} SMS & Email to ${dispatchUsers.length} contractor user(s) for company "${matchedContractorName || contractorName}"`,
@@ -1144,15 +1202,16 @@ export class NotificationsService {
         const locationText = locationParts.length > 0 ? locationParts.join(' - ') : undefined;
 
         for (const u of dispatchUsers) {
-          if (actorUserId && u.id === actorUserId) {
+          if (actorUserId !== undefined && actorUserId !== null && u.id === actorUserId) {
             continue;
           }
 
           const recipientCompany = u.companyName || effectiveCompanyName;
+          const projectSiteName = this.getProjectSiteName();
 
           // 1. Send SMS
           if (u.phone) {
-            const smsText = `Safety Alert: Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'New Finding'}) has been assigned to ${recipientCompany} by ${actorDisplayName}. Please review and take corrective action: ${directLink}`;
+            const smsText = `[${projectSiteName}] Safety Alert: Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'New Finding'}) has been assigned to ${recipientCompany} by ${actorDisplayName}. Please review and take corrective action: ${directLink}`;
             await this.smsService.sendSms(u.phone, smsText).catch((smsErr) => {
               console.error(`[Notification] SMS error to ${u.phone} for observation ${observation.observationNumber}:`, smsErr);
             });
@@ -1162,7 +1221,7 @@ export class NotificationsService {
 
           // 2. Send Email
           if (u.email) {
-            const emailSubject = `Safety Observation Alert: ${observation.observationNumber} - Assigned to ${recipientCompany}`;
+            const emailSubject = `[${projectSiteName}] Safety Observation Alert: ${observation.observationNumber} - Assigned to ${recipientCompany}`;
             const emailHtml = this.buildObservationEmailHtml({
               title: actionType === 'REASSIGNED' ? 'Safety Observation Reassigned' : 'New Safety Observation Assigned',
               message: `Safety Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'Safety Finding'}) has been assigned to ${recipientCompany} by ${actorDisplayName}. Please review the details and submit required corrective actions.`,
@@ -1186,7 +1245,7 @@ export class NotificationsService {
             await this.emailService.sendEmail({
               to: u.email,
               subject: emailSubject,
-              text: `Safety Observation ${observation.observationNumber}\n\nAssigned to: ${recipientCompany}\nSubject: ${observation.subject || 'Safety Observation'}\nAssigned By: ${actorDisplayName}\n\nView details:\n${directLink}`,
+              text: `Project Site: ${projectSiteName}\n\nSafety Observation ${observation.observationNumber}\n\nAssigned to: ${recipientCompany}\nSubject: ${observation.subject || 'Safety Observation'}\nAssigned By: ${actorDisplayName}\n\nView details:\n${directLink}`,
               html: emailHtml,
             }).catch((emailErr) => {
               console.error(`[Notification] Email error to ${u.email} for observation ${observation.observationNumber}:`, emailErr);
@@ -1912,6 +1971,8 @@ export class NotificationsService {
     extraRows?: Array<{ label: string; value: string }>;
   }): string {
     const incidentLink = this.getIncidentDirectLink(options.incidentId);
+    const projectSiteName = this.getProjectSiteName();
+    const safeProjectSiteName = escapeHtmlText(projectSiteName);
     const badgeBg = options.badgeColor || '#fee2e2';
     const badgeFg = options.badgeTextColor || '#991b1b';
     const borderCol = options.borderColor || '#e11d48';
@@ -1934,7 +1995,7 @@ export class NotificationsService {
             <tr>
               <td>
                 <h2 style="color: #0f172a; margin: 0; font-size: 20px; font-weight: 700;">BEAM Safety Management</h2>
-                <div style="font-size: 13px; color: #64748b; margin-top: 2px;">Incident Notification System</div>
+                <div style="font-size: 13px; color: #64748b; margin-top: 2px;">Incident Notification System • ${safeProjectSiteName}</div>
               </td>
               <td style="text-align: right; vertical-align: middle;">
                 <span style="display: inline-block; padding: 4px 12px; background-color: ${badgeBg}; color: ${badgeFg}; font-size: 12px; font-weight: 700; border-radius: 9999px; text-transform: uppercase; letter-spacing: 0.5px;">
@@ -1954,6 +2015,10 @@ export class NotificationsService {
 
         <div style="margin: 20px 0; padding: 16px 20px; background-color: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid ${borderCol}; border-radius: 6px; font-size: 14px;">
           <table style="width: 100%; border-collapse: collapse;">
+            <tr>
+              <td style="padding: 7px 0; color: #64748b; font-weight: 600; width: 140px;">Project Site:</td>
+              <td style="padding: 7px 0; color: #0f172a; font-weight: 700;">${safeProjectSiteName}</td>
+            </tr>
             <tr>
               <td style="padding: 7px 0; color: #64748b; font-weight: 600; width: 140px;">Case Number:</td>
               <td style="padding: 7px 0; color: #0f172a; font-weight: 700;">${options.caseNumber}</td>
@@ -2183,9 +2248,10 @@ export class NotificationsService {
 
       console.log(`[Notification] Late submission detected for Incident ${caseNumber} (${stepName}). Found ${recipientEmails.size} recipient email(s): ${Array.from(recipientEmails).join(', ')}`);
 
+      const projectSiteName = this.getProjectSiteName();
       const title = `Late Form Submission: ${stepName}`;
       const message = `The ${stepName} for incident ${caseNumber} (${categoryName}) was submitted after the scheduled deadline (${deadlineStr}). The reason provided for the late submission is recorded below.`;
-      const emailSubject = `Late Submission Alert: ${caseNumber} - ${stepName}`;
+      const emailSubject = `[${projectSiteName}] Late Submission Alert: ${caseNumber} - ${stepName}`;
 
       const emailHtml = this.buildIncidentEmailHtml({
         title,
@@ -2242,7 +2308,7 @@ export class NotificationsService {
           await this.emailService.sendEmail({
             to: email,
             subject: emailSubject,
-            text: `${title}\n\n${message}\n\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nStep: ${stepName}\nDeadline: ${deadlineStr}\nSubmitted At: ${submittedStr}\nLate Reason: ${lateReason}\n\nView Incident Details:\n${incidentLink}`,
+            text: `${title}\n\n${message}\n\nProject Site: ${projectSiteName}\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nStep: ${stepName}\nDeadline: ${deadlineStr}\nSubmitted At: ${submittedStr}\nLate Reason: ${lateReason}\n\nView Incident Details:\n${incidentLink}`,
             html: emailHtml,
           }).catch(err => {
             console.error(`[Notification] Failed to send late submission email to ${email}:`, err);
@@ -2280,13 +2346,14 @@ export class NotificationsService {
       const caseNumber = incident.caseNumber || `INC-${incident.id}`;
       const incidentLink = this.getIncidentDirectLink(incident.id);
 
+      const projectSiteName = this.getProjectSiteName();
       const title = isResubmission ? `${stepName} Resubmitted (Revised)` : `New ${stepName} Submitted`;
       const message = isResubmission
         ? `${cName} has resubmitted the revised ${stepName} report for ${categoryName} with ${caseNumber}.`
         : `${cName} has submitted the ${stepName} report for ${categoryName} with ${caseNumber}.`;
       const emailSubject = isResubmission
-        ? `Incident Alert: ${caseNumber} - ${stepName} Resubmitted`
-        : `Incident Alert: ${caseNumber} - ${stepName} Submitted`;
+        ? `[${projectSiteName}] Incident Alert: ${caseNumber} - ${stepName} Resubmitted`
+        : `[${projectSiteName}] Incident Alert: ${caseNumber} - ${stepName} Submitted`;
 
       // Fetch configured group members for Group 1 (or specified groupKey)
       const groupUsers = await this.getIncidentNotificationGroupUsers(groupKey || 'GROUP_1');
@@ -2410,7 +2477,7 @@ export class NotificationsService {
           await this.emailService.sendEmail({
             to: rx.email,
             subject: emailSubject,
-            text: `${title}\n\n${message}\n\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nStep: ${stepName}\nContractor: ${cName}\n\nView Incident Details:\n${incidentLink}`,
+            text: `${title}\n\n${message}\n\nProject Site: ${projectSiteName}\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nStep: ${stepName}\nContractor: ${cName}\n\nView Incident Details:\n${incidentLink}`,
             html: emailHtml,
             attachments: group2SubmissionAttachments,
           }).catch(err => {
@@ -2420,7 +2487,7 @@ export class NotificationsService {
 
         // 3. SMS Dispatch (if enabled)
         if (rx.isSmsEnabled && rx.phone) {
-          const smsText = `${message} Link: ${incidentLink}`;
+          const smsText = `[${projectSiteName}] ${message} Link: ${incidentLink}`;
           await this.smsService.sendSms(rx.phone, smsText).catch(err => {
             console.error(`[Notification] Failed to send submission SMS to ${rx.phone}:`, err);
           });
@@ -2459,9 +2526,10 @@ export class NotificationsService {
         ? 'Initial Incident Report'
         : 'Incident Investigation Report';
 
+      const projectSiteName = this.getProjectSiteName();
       const title = `Incident Reopened: ${caseNumber}`;
       const message = `Incident ${caseNumber} (${categoryName}) has been reopened by ${reopenedBy || 'Department User'} to ${stageLabel} stage. Reason: ${reason || 'N/A'}`;
-      const emailSubject = `Incident Alert: ${caseNumber} - Reopened`;
+      const emailSubject = `[${projectSiteName}] Incident Alert: ${caseNumber} - Reopened`;
 
       // Fetch configured members for Group 1 ONLY
       const groupUsers = await this.getIncidentNotificationGroupUsers('GROUP_1');
@@ -2543,7 +2611,7 @@ export class NotificationsService {
           await this.emailService.sendEmail({
             to: rx.email,
             subject: emailSubject,
-            text: `${title}\n\n${message}\n\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nReopened To: ${stageLabel}\nReopened By: ${reopenedBy}\nReason: ${reason}\n\nView Incident Details:\n${incidentLink}`,
+            text: `${title}\n\n${message}\n\nProject Site: ${projectSiteName}\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nReopened To: ${stageLabel}\nReopened By: ${reopenedBy}\nReason: ${reason}\n\nView Incident Details:\n${incidentLink}`,
             html: emailHtml,
             attachments: pdfAttachments,
           }).catch(err => {
@@ -2553,7 +2621,7 @@ export class NotificationsService {
 
         // 3. SMS Dispatch
         if (rx.isSmsEnabled && rx.phone) {
-          const smsText = `${message} Link: ${incidentLink}`;
+          const smsText = `[${projectSiteName}] ${message} Link: ${incidentLink}`;
           await this.smsService.sendSms(rx.phone, smsText).catch(err => {
             console.error(`[Notification] Failed to send reopen SMS to GROUP_1 member ${rx.phone}:`, err);
           });
@@ -2593,21 +2661,23 @@ export class NotificationsService {
       let notifType = 'INCIDENT_APPROVED';
       let emailSubject = '';
 
+      const projectSiteName = this.getProjectSiteName();
+
       if (isReturned) {
         message = `${approverName} has returned the ${stepName} report for revision on ${caseNumber}.${returnReason ? ` Reason: ${returnReason}` : ''}`;
         title = `${stepName} Returned for Revision`;
         notifType = 'INCIDENT_REVISION';
-        emailSubject = `Incident Revision Required: ${caseNumber} - ${stepName}`;
+        emailSubject = `[${projectSiteName}] Incident Revision Required: ${caseNumber} - ${stepName}`;
       } else if (isClosed) {
         message = `${approverName} has approved and closed incident ${caseNumber} (${categoryName}).`;
         title = 'Incident Approved & Closed';
         notifType = 'INCIDENT_CLOSED';
-        emailSubject = `Incident Closed: ${caseNumber}`;
+        emailSubject = `[${projectSiteName}] Incident Closed: ${caseNumber}`;
       } else {
         message = `${approverName} has reviewed and approved the ${stepName} report for ${categoryName} with ${caseNumber}.`;
         title = `${stepName} Approved`;
         notifType = 'INCIDENT_APPROVED';
-        emailSubject = `Incident Report Approved: ${caseNumber} - ${stepName}`;
+        emailSubject = `[${projectSiteName}] Incident Report Approved: ${caseNumber} - ${stepName}`;
       }
 
       const emailHtml = this.buildIncidentEmailHtml({
@@ -2690,7 +2760,7 @@ export class NotificationsService {
           await this.emailService.sendEmail({
             to: rx.email,
             subject: emailSubject,
-            text: `${title}\n\n${message}\n\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nStep: ${stepName}\nReviewed By: ${approverName}${isReturned && returnReason ? `\nReason: ${returnReason}` : ''}\n\nView Incident Details:\n${incidentLink}`,
+            text: `${title}\n\n${message}\n\nProject Site: ${projectSiteName}\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nStep: ${stepName}\nReviewed By: ${approverName}${isReturned && returnReason ? `\nReason: ${returnReason}` : ''}\n\nView Incident Details:\n${incidentLink}`,
             html: emailHtml,
             attachments: pdfAttachments,
           }).catch(err => {
@@ -2700,7 +2770,7 @@ export class NotificationsService {
 
         // SMS Dispatch
         if (rx.isSmsEnabled && rx.phone) {
-          const smsText = `${message} Link: ${incidentLink}`;
+          const smsText = `[${projectSiteName}] ${message} Link: ${incidentLink}`;
           await this.smsService.sendSms(rx.phone, smsText).catch(err => {
             console.error(`[Notification] Failed to send ${targetGroupKey} SMS to ${rx.phone}:`, err);
           });

@@ -16,6 +16,7 @@ import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { EmailService } from '../notifications/services/email.service';
 import { SmsService } from '../notifications/services/sms.service';
+import { escapeHtmlText, resolveProjectSiteName } from '../common/utils/project-site.util';
 
 @Injectable()
 export class AuthService {
@@ -49,6 +50,42 @@ export class AuthService {
     const digits = phone.replace(/\D/g, '');
     if (digits.length <= 4) return digits;
     return `****${digits.slice(-4)}`;
+  }
+
+  private getProjectSiteName(): string {
+    return (this.emailService as any)?.getProjectSiteName?.() || resolveProjectSiteName();
+  }
+
+  private buildOtpEmailHtml(params: {
+    subtitle: string;
+    recipientName: string;
+    intro: string;
+    otp: string;
+    expiryNotice: string;
+    projectSiteName: string;
+  }): string {
+    const safeSite = escapeHtmlText(params.projectSiteName);
+    const safeRecipient = escapeHtmlText(params.recipientName);
+    const safeOtp = escapeHtmlText(params.otp);
+    return `
+      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 32px 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
+        <div style="text-align: center; margin-bottom: 24px;">
+          <h2 style="color: #0f172a; margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.5px;">BEAM Platform</h2>
+          <p style="color: #64748b; margin-top: 6px; margin-bottom: 8px; font-size: 14px;">${params.subtitle}</p>
+          <span style="display: inline-block; padding: 4px 12px; background-color: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; border-radius: 9999px; font-size: 12px; font-weight: 600;">Project Site: ${safeSite}</span>
+        </div>
+        <p style="color: #334155; font-size: 15px; margin-bottom: 12px;">Hello <strong>${safeRecipient}</strong>,</p>
+        <p style="color: #475569; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">${params.intro}</p>
+        <div style="text-align: center; margin: 28px 0;">
+          <div style="display: inline-block; font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #4338ca; background: #eef2ff; padding: 14px 28px; border-radius: 8px; border: 1.5px dashed #6366f1;">
+            ${safeOtp}
+          </div>
+        </div>
+        <p style="color: #64748b; font-size: 13px; line-height: 1.5;">${params.expiryNotice}</p>
+        <hr style="border: none; border-top: 1px solid #f1f5f9; margin: 24px 0;" />
+        <p style="color: #94a3b8; font-size: 12px; text-align: center; margin: 0;">SafeSiteWorks - BEAM System (${safeSite})</p>
+      </div>
+    `;
   }
 
   /**
@@ -123,29 +160,21 @@ export class AuthService {
       maskedEmail = this.maskEmail(email);
     }
 
+    const projectSiteName = this.getProjectSiteName();
+
     if (shouldSendEmail && email) {
-      const html = `
-        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 32px 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
-          <div style="text-align: center; margin-bottom: 24px;">
-            <h2 style="color: #0f172a; margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.5px;">BEAM Platform</h2>
-            <p style="color: #64748b; margin-top: 6px; font-size: 14px;">Secure Login Verification</p>
-          </div>
-          <p style="color: #334155; font-size: 15px; margin-bottom: 12px;">Hello <strong>${employee?.employeeName || user.username}</strong>,</p>
-          <p style="color: #475569; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">Please use the one-time security code below to complete your login to the BEAM Portal:</p>
-          <div style="text-align: center; margin: 28px 0;">
-            <div style="display: inline-block; font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #4338ca; background: #eef2ff; padding: 14px 28px; border-radius: 8px; border: 1.5px dashed #6366f1;">
-              ${otp}
-            </div>
-          </div>
-          <p style="color: #64748b; font-size: 13px; line-height: 1.5;">This code will expire in <strong>5 minutes</strong>. If you did not request this login code, please contact your system administrator immediately.</p>
-          <hr style="border: none; border-top: 1px solid #f1f5f9; margin: 24px 0;" />
-          <p style="color: #94a3b8; font-size: 12px; text-align: center; margin: 0;">SafeSiteWorks - BEAM System</p>
-        </div>
-      `;
+      const html = this.buildOtpEmailHtml({
+        subtitle: 'Secure Login Verification',
+        recipientName: employee?.employeeName || user.username,
+        intro: 'Please use the one-time security code below to complete your login to the BEAM Portal:',
+        otp,
+        expiryNotice: 'This code will expire in <strong>5 minutes</strong>. If you did not request this login code, please contact your system administrator immediately.',
+        projectSiteName,
+      });
       emailSent = await this.emailService.sendEmail({
         to: email,
-        subject: 'BEAM - Login Security Code',
-        text: `Your BEAM login verification code is: ${otp}. It expires in 5 minutes.`,
+        subject: `[${projectSiteName}] BEAM - Login Security Code`,
+        text: `Project Site: ${projectSiteName}\n\nYour BEAM login verification code is: ${otp}. It expires in 5 minutes.`,
         html,
       });
       if (!emailSent) {
@@ -156,7 +185,7 @@ export class AuthService {
     if (shouldSendSms && phoneNumber) {
       smsSent = await this.smsService.sendSms(
         phoneNumber,
-        `Your BEAM login verification code is: ${otp}. Valid for 5 minutes.`,
+        `[${projectSiteName}] Your BEAM login verification code is: ${otp}. Valid for 5 minutes.`,
       );
       if (!smsSent) {
         smsSent = await this.otpService.sendOtpViaSms(phoneNumber, otp);
@@ -408,29 +437,21 @@ export class AuthService {
       maskedEmail = this.maskEmail(email);
     }
 
+    const projectSiteName = this.getProjectSiteName();
+
     if (shouldSendEmail && email) {
-      const html = `
-        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 32px 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
-          <div style="text-align: center; margin-bottom: 24px;">
-            <h2 style="color: #0f172a; margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.5px;">BEAM Platform</h2>
-            <p style="color: #64748b; margin-top: 6px; font-size: 14px;">Password Reset Verification</p>
-          </div>
-          <p style="color: #334155; font-size: 15px; margin-bottom: 12px;">Hello <strong>${employee?.employeeName || user.username}</strong>,</p>
-          <p style="color: #475569; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">Please use the one-time security code below to reset your password:</p>
-          <div style="text-align: center; margin: 28px 0;">
-            <div style="display: inline-block; font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #4338ca; background: #eef2ff; padding: 14px 28px; border-radius: 8px; border: 1.5px dashed #6366f1;">
-              ${otp}
-            </div>
-          </div>
-          <p style="color: #64748b; font-size: 13px; line-height: 1.5;">This code will expire in <strong>5 minutes</strong>. If you did not request a password reset, please contact your administrator.</p>
-          <hr style="border: none; border-top: 1px solid #f1f5f9; margin: 24px 0;" />
-          <p style="color: #94a3b8; font-size: 12px; text-align: center; margin: 0;">SafeSiteWorks - BEAM System</p>
-        </div>
-      `;
+      const html = this.buildOtpEmailHtml({
+        subtitle: 'Password Reset Verification',
+        recipientName: employee?.employeeName || user.username,
+        intro: 'Please use the one-time security code below to reset your password:',
+        otp,
+        expiryNotice: 'This code will expire in <strong>5 minutes</strong>. If you did not request a password reset, please contact your administrator.',
+        projectSiteName,
+      });
       emailSent = await this.emailService.sendEmail({
         to: email,
-        subject: 'BEAM - Password Reset Code',
-        text: `Your BEAM password reset verification code is: ${otp}. It expires in 5 minutes.`,
+        subject: `[${projectSiteName}] BEAM - Password Reset Code`,
+        text: `Project Site: ${projectSiteName}\n\nYour BEAM password reset verification code is: ${otp}. It expires in 5 minutes.`,
         html,
       });
       if (!emailSent) {
@@ -441,7 +462,7 @@ export class AuthService {
     if (shouldSendSms && phoneNumber) {
       smsSent = await this.smsService.sendSms(
         phoneNumber,
-        `Your BEAM password reset code is: ${otp}. Valid for 5 minutes.`,
+        `[${projectSiteName}] Your BEAM password reset code is: ${otp}. Valid for 5 minutes.`,
       );
       if (!smsSent) {
         smsSent = await this.otpService.sendOtpViaSms(phoneNumber, otp);
@@ -552,30 +573,22 @@ export class AuthService {
       maskedEmail = this.maskEmail(email);
     }
 
+    const projectSiteName = this.getProjectSiteName();
+
     // Send OTP via Email
     if (shouldSendEmail && email) {
-      const html = `
-        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 500px; margin: 0 auto; padding: 32px 24px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
-          <div style="text-align: center; margin-bottom: 24px;">
-            <h2 style="color: #0f172a; margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.5px;">BEAM Platform</h2>
-            <p style="color: #64748b; margin-top: 6px; font-size: 14px;">Change Password Verification</p>
-          </div>
-          <p style="color: #334155; font-size: 15px; margin-bottom: 12px;">Hello <strong>${employee?.employeeName || user.username}</strong>,</p>
-          <p style="color: #475569; font-size: 14px; line-height: 1.5; margin-bottom: 24px;">Please use the one-time security code below to complete your password change:</p>
-          <div style="text-align: center; margin: 28px 0;">
-            <div style="display: inline-block; font-size: 32px; font-weight: 800; letter-spacing: 8px; color: #4338ca; background: #eef2ff; padding: 14px 28px; border-radius: 8px; border: 1.5px dashed #6366f1;">
-              ${otp}
-            </div>
-          </div>
-          <p style="color: #64748b; font-size: 13px; line-height: 1.5;">This code will expire in <strong>5 minutes</strong>. If you did not request a password change, please contact your administrator immediately.</p>
-          <hr style="border: none; border-top: 1px solid #f1f5f9; margin: 24px 0;" />
-          <p style="color: #94a3b8; font-size: 12px; text-align: center; margin: 0;">SafeSiteWorks - BEAM System</p>
-        </div>
-      `;
+      const html = this.buildOtpEmailHtml({
+        subtitle: 'Change Password Verification',
+        recipientName: employee?.employeeName || user.username,
+        intro: 'Please use the one-time security code below to complete your password change:',
+        otp,
+        expiryNotice: 'This code will expire in <strong>5 minutes</strong>. If you did not request a password change, please contact your administrator immediately.',
+        projectSiteName,
+      });
       emailSent = await this.emailService.sendEmail({
         to: email,
-        subject: 'BEAM - Change Password Verification Code',
-        text: `Your BEAM password change verification code is: ${otp}. It expires in 5 minutes.`,
+        subject: `[${projectSiteName}] BEAM - Change Password Verification Code`,
+        text: `Project Site: ${projectSiteName}\n\nYour BEAM password change verification code is: ${otp}. It expires in 5 minutes.`,
         html,
       });
       if (!emailSent) {
@@ -587,7 +600,7 @@ export class AuthService {
     if (shouldSendSms && phoneNumber) {
       smsSent = await this.smsService.sendSms(
         phoneNumber,
-        `Your BEAM password change verification code is: ${otp}. Valid for 5 minutes.`,
+        `[${projectSiteName}] Your BEAM password change verification code is: ${otp}. Valid for 5 minutes.`,
       );
       if (!smsSent) {
         smsSent = await this.otpService.sendOtpViaSms(phoneNumber, otp);

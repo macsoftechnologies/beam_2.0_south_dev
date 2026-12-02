@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { formatSmsWithSite, resolveProjectSiteName } from '../../common/utils/project-site.util';
 
 @Injectable()
 export class SmsService {
@@ -7,10 +8,10 @@ export class SmsService {
   private twilioClient: any = null;
   private readonly messagingServiceSid: string;
 
-  constructor(private readonly configService: ConfigService) {
-    const accountSid = this.configService.get<string>('TWILIO_ACCOUNT_SID')?.trim();
-    const authToken = this.configService.get<string>('TWILIO_AUTH_TOKEN')?.trim();
-    this.messagingServiceSid = this.configService.get<string>('TWILIO_MESSAGING_SERVICE_SID')?.trim() || 'MGb53b30d757d11e8a4d038c1948ec8991';
+  constructor(@Optional() private readonly configService?: ConfigService) {
+    const accountSid = this.configService?.get<string>('TWILIO_ACCOUNT_SID')?.trim();
+    const authToken = this.configService?.get<string>('TWILIO_AUTH_TOKEN')?.trim();
+    this.messagingServiceSid = this.configService?.get<string>('TWILIO_MESSAGING_SERVICE_SID')?.trim() || 'MGb53b30d757d11e8a4d038c1948ec8991';
 
     if (accountSid && authToken) {
       try {
@@ -47,6 +48,13 @@ export class SmsService {
   }
 
   /**
+   * Resolve active project site name (e.g. M3 South, M3 North, M3 Infrastructure).
+   */
+  getProjectSiteName(): string {
+    return resolveProjectSiteName(this.configService);
+  }
+
+  /**
    * Send SMS via Twilio
    */
   async sendSms(phoneNumber: string, messageBody: string): Promise<boolean> {
@@ -56,15 +64,17 @@ export class SmsService {
       return false;
     }
 
+    const formattedBody = formatSmsWithSite(messageBody, this.getProjectSiteName());
+
     if (!this.twilioClient) {
-      this.logger.log(`[SMS Dispatched (Dev Log)] To: ${to} | Message: "${messageBody}"`);
+      this.logger.log(`[SMS Dispatched (Dev Log)] To: ${to} | Message: "${formattedBody}"`);
       return true;
     }
 
     try {
       const message = await this.twilioClient.messages.create({
         messagingServiceSid: this.messagingServiceSid,
-        body: messageBody,
+        body: formattedBody,
         to,
       });
       this.logger.log(`[SmsService] SMS sent successfully to ${to}, SID: ${message.sid}`);

@@ -1,6 +1,12 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
+import {
+  formatEmailHtmlWithSite,
+  formatEmailSubjectWithSite,
+  formatEmailTextWithSite,
+  resolveProjectSiteName,
+} from '../../common/utils/project-site.util';
 
 @Injectable()
 export class EmailService {
@@ -8,12 +14,12 @@ export class EmailService {
   private transporter: nodemailer.Transporter | null = null;
   private readonly fromEmail: string;
 
-  constructor(private readonly configService: ConfigService) {
-    const rawHost = this.configService.get<string>('SMTP_HOST') || this.configService.get<string>('MAIL_HOST') || process.env.SMTP_HOST || process.env.MAIL_HOST;
-    const rawPort = this.configService.get<number | string>('SMTP_PORT') || this.configService.get<number | string>('MAIL_PORT') || process.env.SMTP_PORT || process.env.MAIL_PORT || 587;
-    const rawUser = this.configService.get<string>('SMTP_USER') || this.configService.get<string>('MAIL_USER') || process.env.SMTP_USER || process.env.MAIL_USER;
-    const rawPass = this.configService.get<string>('SMTP_PASS') || this.configService.get<string>('MAIL_PASS') || process.env.SMTP_PASS || process.env.MAIL_PASS;
-    const rawFrom = this.configService.get<string>('SMTP_FROM') || this.configService.get<string>('MAIL_FROM') || process.env.SMTP_FROM || process.env.MAIL_FROM || 'helpdesk@safesiteworks.com';
+  constructor(@Optional() private readonly configService?: ConfigService) {
+    const rawHost = this.configService?.get<string>('SMTP_HOST') || this.configService?.get<string>('MAIL_HOST') || process.env.SMTP_HOST || process.env.MAIL_HOST;
+    const rawPort = this.configService?.get<number | string>('SMTP_PORT') || this.configService?.get<number | string>('MAIL_PORT') || process.env.SMTP_PORT || process.env.MAIL_PORT || 587;
+    const rawUser = this.configService?.get<string>('SMTP_USER') || this.configService?.get<string>('MAIL_USER') || process.env.SMTP_USER || process.env.MAIL_USER;
+    const rawPass = this.configService?.get<string>('SMTP_PASS') || this.configService?.get<string>('MAIL_PASS') || process.env.SMTP_PASS || process.env.MAIL_PASS;
+    const rawFrom = this.configService?.get<string>('SMTP_FROM') || this.configService?.get<string>('MAIL_FROM') || process.env.SMTP_FROM || process.env.MAIL_FROM || 'helpdesk@safesiteworks.com';
 
     const host = rawHost ? rawHost.trim() : '';
     const port = Number(typeof rawPort === 'string' ? rawPort.trim() : rawPort);
@@ -36,6 +42,13 @@ export class EmailService {
     } else {
       this.logger.warn(`[EmailService] SMTP credentials not fully configured in .env (host=${host ? 'yes' : 'no'}, user=${user ? 'yes' : 'no'}, pass=${pass ? 'yes' : 'no'}). Emails will be logged to console in development.`);
     }
+  }
+
+  /**
+   * Resolve active project site name (e.g. M3 South, M3 North, M3 Infrastructure).
+   */
+  getProjectSiteName(): string {
+    return resolveProjectSiteName(this.configService);
   }
 
   /**
@@ -62,19 +75,24 @@ export class EmailService {
       return false;
     }
 
+    const projectSiteName = this.getProjectSiteName();
+    const formattedSubject = formatEmailSubjectWithSite(subject, projectSiteName);
+    const formattedText = formatEmailTextWithSite(text, projectSiteName);
+    const formattedHtml = formatEmailHtmlWithSite(html, formattedText, projectSiteName);
+
     if (!this.transporter) {
-      this.logger.log(`[Email Dispatched (Dev Fallback Log)] To: ${recipients} | Subject: "${subject}" | Attachments: ${attachments?.length || 0} | Content: ${text}`);
+      this.logger.log(`[Email Dispatched (Dev Fallback Log)] To: ${recipients} | Subject: "${formattedSubject}" | Attachments: ${attachments?.length || 0} | Content: ${formattedText}`);
       return true;
     }
 
     try {
-      this.logger.log(`[EmailService] Dispatching email to: ${recipients} | Subject: "${subject}" | Attachments: ${attachments?.length || 0}`);
+      this.logger.log(`[EmailService] Dispatching email to: ${recipients} | Subject: "${formattedSubject}" | Attachments: ${attachments?.length || 0}`);
       const info = await this.transporter.sendMail({
-        from: `"BEAM Incident Alerts" <${this.fromEmail}>`,
+        from: `"BEAM - ${projectSiteName} Alerts" <${this.fromEmail}>`,
         to: recipients,
-        subject,
-        text,
-        html: html || `<div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b;"><p>${text}</p></div>`,
+        subject: formattedSubject,
+        text: formattedText,
+        html: formattedHtml,
         attachments,
       });
       this.logger.log(`[EmailService] Email sent successfully to ${recipients}. Response: ${info.response || info.messageId}`);
