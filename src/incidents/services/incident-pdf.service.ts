@@ -173,6 +173,9 @@ export class IncidentPdfService {
 
     parseRawPhotos(inv.photos).forEach((p: any) => addUrl(p));
 
+    const headsUp = details.headsUp || {};
+    parseRawPhotos(headsUp.photos).forEach((p: any) => addUrl(p));
+
     const initial = details.initialReport || {};
     parseRawPhotos(initial.photos).forEach((p: any) => addUrl(p));
     parseRawPhotos(details.incident?.photos).forEach((p: any) => addUrl(p));
@@ -986,9 +989,17 @@ export class IncidentPdfService {
       return result;
     };
 
-    // Form 2 Initial Report photos: only initial report photos without repetition
+    // Form 1 Heads-Up optional photos
+    const rawHeadsUpPhotos: string[] = parsePhotosList(headsUp.photos);
+    const uniqueHeadsUpPhotos = deduplicatePhotos(rawHeadsUpPhotos);
+    const resolvedHeadsUpPhotos = deduplicatePhotos(
+      uniqueHeadsUpPhotos.map((p) => resolveImageDataUri(p)).filter((p): p is string => p !== null)
+    );
+
+    // Form 2 Initial Report photos: initial report photos (falling back to Heads-Up photos if none saved separately)
+    const savedInitialPhotos = parsePhotosList(initial.photos);
     const rawInitialPhotos: string[] = [
-      ...parsePhotosList(initial.photos),
+      ...(savedInitialPhotos.length > 0 ? savedInitialPhotos : uniqueHeadsUpPhotos),
       ...parsePhotosList(inc.photos),
     ];
     const uniqueInitialPhotos = deduplicatePhotos(rawInitialPhotos);
@@ -2677,6 +2688,11 @@ export class IncidentPdfService {
               ${renderHeadsUpImmediateActionsRows()}
             </tbody>
           </table>
+
+          ${resolvedHeadsUpPhotos.length > 0 ? `
+          <div class="section-hdr">Photos from Incident Location</div>
+          ${renderPhotosGrid(resolvedHeadsUpPhotos)}
+          ` : ''}
 
           <div class="section-hdr">Notification Sign-Off</div>
           <table class="sc-grid">

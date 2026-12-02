@@ -1,4 +1,4 @@
-import { Injectable, Inject, forwardRef, Optional } from '@nestjs/common';
+import { Injectable, Inject, forwardRef, Optional, BadRequestException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, In } from 'typeorm';
 import { Notification } from './entities/notification.entity';
@@ -65,6 +65,7 @@ export class NotificationsService {
           \`isEmailEnabled\` TINYINT(1) NOT NULL DEFAULT 1,
           \`isSmsEnabled\` TINYINT(1) NOT NULL DEFAULT 1,
           \`isInAppEnabled\` TINYINT(1) NOT NULL DEFAULT 1,
+          \`isManualContact\` TINYINT(1) NOT NULL DEFAULT 0,
           \`addedByUserId\` INT NULL,
           \`createdAt\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
           \`updatedAt\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -76,6 +77,13 @@ export class NotificationsService {
       try {
         await this.notificationRepo.query(`
           ALTER TABLE \`incident_notification_group_members\` ADD COLUMN \`groupKey\` VARCHAR(50) NOT NULL DEFAULT 'GROUP_1'
+        `);
+      } catch (_) {
+        // column already exists
+      }
+      try {
+        await this.notificationRepo.query(`
+          ALTER TABLE \`incident_notification_group_members\` ADD COLUMN \`isManualContact\` TINYINT(1) NOT NULL DEFAULT 0
         `);
       } catch (_) {
         // column already exists
@@ -1264,22 +1272,25 @@ export class NotificationsService {
 
       // Extract userIds to fetch live contact details from users and employees tables
       const userIds = members
-        .filter(m => m.userId !== null && m.userId !== undefined)
+        .filter(m => !m.isManualContact && m.userId !== null && m.userId !== undefined)
         .map(m => Number(m.userId));
+      const liveContacts = userIds.length > 0 ? await this.resolveLiveUserContacts(userIds) : new Map();
 
-      if (userIds.length > 0) {
-        const liveContacts = await this.resolveLiveUserContacts(userIds);
-        for (const m of members) {
-          if (m.userId !== null && m.userId !== undefined) {
-            const live = liveContacts.get(Number(m.userId));
-            if (live) {
-              if (live.email) m.email = live.email;
-              if (live.phone) m.phoneNumber = live.phone;
-              if (live.name) m.name = live.name;
-              if (live.departmentName) m.departmentName = live.departmentName;
-              if (live.userType) m.userType = live.userType;
-            }
+      for (const m of members) {
+        if (m.userId !== null && m.userId !== undefined && !m.isManualContact) {
+          m.isManualContact = false;
+          const live = liveContacts.get(Number(m.userId));
+          if (live) {
+            if (live.email) m.email = live.email;
+            if (live.phone) m.phoneNumber = live.phone;
+            if (live.name) m.name = live.name;
+            if (live.departmentName) m.departmentName = live.departmentName;
+            if (live.userType) m.userType = live.userType;
           }
+        } else {
+          // Manual contacts do not have a system account, so In-App is always disabled
+          m.isManualContact = true;
+          m.isInAppEnabled = false;
         }
       }
 
@@ -1370,49 +1381,79 @@ export class NotificationsService {
       isEmailEnabled?: boolean;
       isSmsEnabled?: boolean;
       isInAppEnabled?: boolean;
+      isManualContact?: boolean;
     }>,
     actorUserId?: number,
     defaultGroupKey: string = 'GROUP_1',
   ): Promise<IncidentNotificationGroupMember[]> {
     const saved: IncidentNotificationGroupMember[] = [];
-    const userIds = members.filter(m => m.userId !== null && m.userId !== undefined).map(m => Number(m.userId));
+    const userIds = members
+      .filter(m => !m.isManualContact && m.userId !== null && m.userId !== undefined && !isNaN(Number(m.userId)))
+      .map(m => Number(m.userId));
     const liveContacts = userIds.length > 0 ? await this.resolveLiveUserContacts(userIds) : new Map();
 
     for (const m of members) {
       const targetGroup = m.groupKey || defaultGroupKey || 'GROUP_1';
-      const uIdNum = m.userId !== null && m.userId !== undefined ? Number(m.userId) : undefined;
+      const parsedUserId = m.userId !== null && m.userId !== undefined && String(m.userId).trim() !== '' ? Number(m.userId) : undefined;
+      const validUserId = parsedUserId !== undefined && !isNaN(parsedUserId) ? parsedUserId : undefined;
+      const isManual = Boolean(m.isManualContact || validUserId === undefined);
+      const uIdNum = isManual ? undefined : validUserId;
       const live = uIdNum !== undefined ? liveContacts.get(uIdNum) : null;
 
-      const finalEmail = live?.email || m.email || '';
-      const finalPhone = live?.phone || m.phoneNumber || '';
-      const finalName = live?.name || m.name || m.email || 'User';
-      const finalDept = live?.departmentName || m.departmentName || '';
-      const finalUserType = live?.userType || m.userType || 'User';
+      const trimmedEmail = typeof m.email === 'string' ? m.email.trim() : '';
+      const trimmedPhone = typeof m.phoneNumber === 'string' ? m.phoneNumber.trim() : '';
+      const trimmedName = typeof m.name === 'string' ? m.name.trim() : '';
+      const trimmedDept = typeof m.departmentName === 'string' ? m.departmentName.trim() : '';
+      const trimmedUserType = typeof m.userType === 'string' ? m.userType.trim() : '';
+
+      if (isManual) {
+        if (!trimmedName) {
+          throw new BadRequestException('Manual contact name is required.');
+        }
+        if (!trimmedEmail && !trimmedPhone) {
+          throw new BadRequestException('Manual contact must include an email address or mobile number.');
+        }
+      }
+
+      const finalEmail = isManual ? trimmedEmail : (live?.email || trimmedEmail || '');
+      const finalPhone = isManual ? trimmedPhone : (live?.phone || trimmedPhone || '');
+      const finalName = isManual ? trimmedName : (live?.name || trimmedName || finalEmail || 'User');
+      const finalDept = isManual ? trimmedDept : (live?.departmentName || trimmedDept || '');
+      const finalUserType = isManual ? (trimmedUserType || 'Manual Contact') : (live?.userType || trimmedUserType || 'User');
+      const finalInApp = isManual ? false : m.isInAppEnabled !== false;
 
       // Check if already exists in this specific group
       let existing: IncidentNotificationGroupMember | null = null;
       if (uIdNum !== undefined) {
         existing = await this.incidentGroupRepo.findOne({ where: { userId: uIdNum, groupKey: targetGroup } });
-      } else if (m.email) {
-        existing = await this.incidentGroupRepo.findOne({ where: { email: m.email.trim(), groupKey: targetGroup } });
+      } else {
+        if (finalEmail) {
+          existing = await this.incidentGroupRepo.findOne({ where: { email: finalEmail, groupKey: targetGroup } });
+        }
+        if (!existing && finalPhone) {
+          existing = await this.incidentGroupRepo.findOne({ where: { phoneNumber: finalPhone, groupKey: targetGroup } });
+        }
       }
 
       if (existing) {
-        // Update flags and live info
+        // Update flags and contact info
         existing.name = finalName;
         existing.email = finalEmail;
         existing.phoneNumber = finalPhone;
         existing.userType = finalUserType;
         existing.departmentName = finalDept;
         existing.groupKey = targetGroup;
+        existing.isManualContact = isManual;
         if (typeof m.isEmailEnabled === 'boolean') existing.isEmailEnabled = m.isEmailEnabled;
         if (typeof m.isSmsEnabled === 'boolean') existing.isSmsEnabled = m.isSmsEnabled;
-        if (typeof m.isInAppEnabled === 'boolean') existing.isInAppEnabled = m.isInAppEnabled;
+        existing.isInAppEnabled = isManual
+          ? false
+          : (typeof m.isInAppEnabled === 'boolean' ? m.isInAppEnabled : existing.isInAppEnabled);
         saved.push(await this.incidentGroupRepo.save(existing));
       } else {
         const entity = this.incidentGroupRepo.create({
           userId: uIdNum,
-          employeeId: m.employeeId || undefined,
+          employeeId: isManual ? undefined : (m.employeeId || undefined),
           name: finalName,
           email: finalEmail,
           phoneNumber: finalPhone,
@@ -1421,7 +1462,8 @@ export class NotificationsService {
           groupKey: targetGroup,
           isEmailEnabled: m.isEmailEnabled !== false,
           isSmsEnabled: m.isSmsEnabled !== false,
-          isInAppEnabled: m.isInAppEnabled !== false,
+          isInAppEnabled: finalInApp,
+          isManualContact: isManual,
           addedByUserId: actorUserId || undefined,
         });
         saved.push(await this.incidentGroupRepo.save(entity));
@@ -1439,6 +1481,8 @@ export class NotificationsService {
       name?: string;
       email?: string;
       phoneNumber?: string;
+      userType?: string;
+      departmentName?: string;
       isEmailEnabled?: boolean;
       isSmsEnabled?: boolean;
       isInAppEnabled?: boolean;
@@ -1447,12 +1491,28 @@ export class NotificationsService {
     const member = await this.incidentGroupRepo.findOne({ where: { id } });
     if (!member) return null;
 
-    if (data.name !== undefined) member.name = data.name;
-    if (data.email !== undefined) member.email = data.email;
-    if (data.phoneNumber !== undefined) member.phoneNumber = data.phoneNumber;
+    const isManual = Boolean(member.isManualContact || member.userId === null || member.userId === undefined);
+
+    if (data.name !== undefined) member.name = data.name.trim();
+    if (data.email !== undefined) member.email = data.email.trim();
+    if (data.phoneNumber !== undefined) member.phoneNumber = data.phoneNumber.trim();
+    if (data.userType !== undefined) member.userType = data.userType.trim() || member.userType;
+    if (data.departmentName !== undefined) member.departmentName = data.departmentName.trim();
     if (typeof data.isEmailEnabled === 'boolean') member.isEmailEnabled = data.isEmailEnabled;
     if (typeof data.isSmsEnabled === 'boolean') member.isSmsEnabled = data.isSmsEnabled;
-    if (typeof data.isInAppEnabled === 'boolean') member.isInAppEnabled = data.isInAppEnabled;
+
+    if (isManual) {
+      if (!member.name) {
+        throw new BadRequestException('Manual contact name is required.');
+      }
+      if (!member.email && !member.phoneNumber) {
+        throw new BadRequestException('Manual contact must include an email address or mobile number.');
+      }
+      member.isManualContact = true;
+      member.isInAppEnabled = false;
+    } else if (typeof data.isInAppEnabled === 'boolean') {
+      member.isInAppEnabled = data.isInAppEnabled;
+    }
 
     return this.incidentGroupRepo.save(member);
   }
@@ -1525,6 +1585,7 @@ export class NotificationsService {
     email?: string;
     phone?: string;
     userType: string;
+    isManualContact: boolean;
     isEmailEnabled: boolean;
     isSmsEnabled: boolean;
     isInAppEnabled: boolean;
@@ -1538,18 +1599,21 @@ export class NotificationsService {
       }
 
       const userIds = members
-        .filter(m => m.userId !== null && m.userId !== undefined)
+        .filter(m => !m.isManualContact && m.userId !== null && m.userId !== undefined && !isNaN(Number(m.userId)))
         .map(m => Number(m.userId));
 
       const liveContacts = userIds.length > 0 ? await this.resolveLiveUserContacts(userIds) : new Map();
 
       return members.map(m => {
-        const uId = m.userId !== null && m.userId !== undefined ? Number(m.userId) : undefined;
+        const parsedUId = m.userId !== null && m.userId !== undefined ? Number(m.userId) : undefined;
+        const hasValidUId = parsedUId !== undefined && !isNaN(parsedUId);
+        const isManual = Boolean(m.isManualContact || !hasValidUId);
+        const uId = isManual ? undefined : parsedUId;
         const live = uId !== undefined ? liveContacts.get(uId) : null;
 
         const email = live?.email || m.email || undefined;
         const phone = live?.phone || m.phoneNumber || undefined;
-        const username = live?.name || m.name || m.email || 'User';
+        const username = live?.name || m.name || m.email || (m.phoneNumber || 'Manual Contact');
 
         return {
           id: uId !== undefined ? uId : m.id,
@@ -1557,10 +1621,11 @@ export class NotificationsService {
           username,
           email,
           phone,
-          userType: live?.userType || m.userType || 'Department',
+          userType: live?.userType || m.userType || (isManual ? 'Manual Contact' : 'Department'),
+          isManualContact: isManual,
           isEmailEnabled: m.isEmailEnabled !== false,
           isSmsEnabled: m.isSmsEnabled !== false,
-          isInAppEnabled: m.isInAppEnabled !== false,
+          isInAppEnabled: isManual ? false : m.isInAppEnabled !== false,
         };
       });
     } catch (err) {
@@ -2230,9 +2295,10 @@ export class NotificationsService {
         return;
       }
 
-      // Build recipient map from configured group members ONLY
-      const recipientMap = new Map<number, {
-        userId: number;
+      // Build recipient map from configured group members ONLY (includes both linked system users and manual contacts)
+      const recipientMap = new Map<string, {
+        userId?: number;
+        isManualContact: boolean;
         username: string;
         email?: string;
         phone?: string;
@@ -2244,25 +2310,35 @@ export class NotificationsService {
       }>();
 
       for (const rx of groupUsers) {
-        if (rx.userId !== null && rx.userId !== undefined) {
-          const uId = Number(rx.userId);
-          if (!isNaN(uId)) {
-            recipientMap.set(uId, {
-              userId: uId,
-              username: rx.username || `User-${uId}`,
-              email: rx.email,
-              phone: rx.phone,
-              name: rx.username,
-              userType: rx.userType || 'Group Member',
-              isInAppEnabled: rx.isInAppEnabled !== false,
-              isSmsEnabled: rx.isSmsEnabled === true,
-              isEmailEnabled: rx.isEmailEnabled === true,
-            });
-          }
+        const parsedUId = rx.userId !== null && rx.userId !== undefined ? Number(rx.userId) : undefined;
+        const hasValidUserId = parsedUId !== undefined && !isNaN(parsedUId);
+        const isManual = Boolean((rx as any).isManualContact || !hasValidUserId);
+
+        if (isManual && !rx.email && !rx.phone) {
+          continue;
         }
+
+        const recipientKey = !isManual && hasValidUserId
+          ? `user:${parsedUId}`
+          : `manual:${rx.id ?? ''}:${(rx.email || '').trim().toLowerCase()}:${(rx.phone || '').trim()}`;
+
+        recipientMap.set(recipientKey, {
+          userId: !isManual && hasValidUserId ? parsedUId : undefined,
+          isManualContact: isManual,
+          username: rx.username || (hasValidUserId ? `User-${parsedUId}` : rx.email || rx.phone || 'Manual Contact'),
+          email: rx.email,
+          phone: rx.phone,
+          name: rx.username,
+          userType: rx.userType || (isManual ? 'Manual Contact' : 'Group Member'),
+          isInAppEnabled: isManual ? false : rx.isInAppEnabled !== false,
+          isSmsEnabled: rx.isSmsEnabled === true,
+          isEmailEnabled: rx.isEmailEnabled === true,
+        });
       }
 
-      const recipientSummary = Array.from(recipientMap.values()).map(r => `[ID:${r.userId} (${r.username}/${r.userType}) InApp:${r.isInAppEnabled} Mail:${r.isEmailEnabled}]`).join(', ');
+      const recipientSummary = Array.from(recipientMap.values())
+        .map(r => `[${r.isManualContact ? 'Manual' : `ID:${r.userId}`} (${r.username}/${r.userType}) InApp:${r.isInAppEnabled} Mail:${r.isEmailEnabled} SMS:${r.isSmsEnabled}]`)
+        .join(', ');
       console.log(`[Notification] Dispatching Incident submission alert (${groupKey || 'GROUP_1'}) to ${recipientMap.size} recipients: ${recipientSummary}`);
 
       const emailHtml = this.buildIncidentEmailHtml({
@@ -2300,12 +2376,12 @@ export class NotificationsService {
       }
 
       for (const rx of recipientMap.values()) {
-        if (actorUserId !== undefined && actorUserId !== null && rx.userId === actorUserId) {
+        if (actorUserId !== undefined && actorUserId !== null && rx.userId !== undefined && rx.userId === actorUserId) {
           continue;
         }
 
-        // 1. In-App Notification
-        if (rx.isInAppEnabled !== false && rx.userId !== null && rx.userId !== undefined && !isNaN(Number(rx.userId))) {
+        // 1. In-App Notification (system users only; manual contacts do not receive In-App notifications)
+        if (!rx.isManualContact && rx.isInAppEnabled !== false && rx.userId !== null && rx.userId !== undefined && !isNaN(Number(rx.userId))) {
           await this.notificationRepo.save(
             this.notificationRepo.create({
               receiverUserId: Number(rx.userId),
@@ -2427,10 +2503,11 @@ export class NotificationsService {
       }
 
       for (const rx of groupUsers) {
-        const uId = rx.userId !== null && rx.userId !== undefined ? Number(rx.userId) : undefined;
+        const isManual = Boolean((rx as any).isManualContact);
+        const uId = !isManual && rx.userId !== null && rx.userId !== undefined ? Number(rx.userId) : undefined;
 
-        // 1. In-App Notification
-        if (uId !== undefined && !isNaN(uId)) {
+        // 1. In-App Notification (system users only; manual contacts do not receive In-App notifications)
+        if (!isManual && uId !== undefined && !isNaN(uId)) {
           if (actorUserId && uId === actorUserId) {
             // Skip self in-app notification if actor is the same
           } else if (rx.isInAppEnabled !== false) {
@@ -2555,10 +2632,11 @@ export class NotificationsService {
       const targetGroupUsers = await this.getIncidentNotificationGroupUsers(targetGroupKey);
       console.log(`[Notification] Dispatching ${isReturned ? 'Return to Review' : 'Review OK / Approval'} (${stepName}) to ${targetGroupUsers.length} member(s) in ${targetGroupKey}.`);
 
-      // Step 1: In-App notifications sent immediately to target group members
+      // Step 1: In-App notifications sent immediately to target group members (system users only)
       for (const rx of targetGroupUsers) {
-        const uId = rx.userId !== null && rx.userId !== undefined ? Number(rx.userId) : undefined;
-        if (uId !== undefined && !isNaN(uId)) {
+        const isManual = Boolean((rx as any).isManualContact);
+        const uId = !isManual && rx.userId !== null && rx.userId !== undefined ? Number(rx.userId) : undefined;
+        if (!isManual && uId !== undefined && !isNaN(uId)) {
           if (actorUserId && uId === actorUserId) {
             // Skip in-app alert for self if actor is the same user
           } else {

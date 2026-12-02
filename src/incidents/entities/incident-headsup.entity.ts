@@ -16,6 +16,9 @@ export class IncidentHeadsUp {
   @Column({ name: 'categories', type: 'json', nullable: true })
   categories?: string[];
 
+  @Column({ name: 'photos', type: 'json', nullable: true })
+  photos?: string[];
+
   @Column({ name: 'description_what_happened', type: 'text', nullable: true })
   descriptionWhatHappened?: string;
 

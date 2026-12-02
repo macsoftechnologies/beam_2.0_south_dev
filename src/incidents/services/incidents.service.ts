@@ -119,6 +119,7 @@ export class IncidentsService implements OnModuleInit {
         CREATE TABLE IF NOT EXISTS \`incident_headsup\` (
           \`id\` INT AUTO_INCREMENT PRIMARY KEY,
           \`incident_id\` INT NOT NULL,
+          \`photos\` JSON NULL,
           \`description_what_happened\` TEXT NULL,
           \`description_consequence\` TEXT NULL,
           \`is_environmental\` TINYINT(1) NOT NULL DEFAULT 0,
@@ -257,6 +258,7 @@ export class IncidentsService implements OnModuleInit {
         `ALTER TABLE \`incident_headsup\` ADD COLUMN \`no_further_investigation\` TINYINT(1) NOT NULL DEFAULT 0`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`no_further_investigation\` TINYINT(1) NOT NULL DEFAULT 0`,
         `ALTER TABLE \`incident_headsup\` ADD COLUMN \`categories\` JSON NULL`,
+        `ALTER TABLE \`incident_headsup\` ADD COLUMN \`photos\` JSON NULL`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`categories\` JSON NULL`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`easy_code\` VARCHAR(100) NULL`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`anticipated_absence\` VARCHAR(255) NULL`,
@@ -415,6 +417,20 @@ export class IncidentsService implements OnModuleInit {
     return { actualSeverity: resolvedActual, potentialSeverity: resolvedPotential };
   }
 
+  private normalizeAndSaveIncidentPhotos(photosInput: any, filenamePrefix: string): string[] {
+    if (!photosInput) return [];
+    const arr = Array.isArray(photosInput) ? photosInput : [photosInput];
+    return arr
+      .map((p: any, idx: number) => {
+        const val = typeof p === 'object' && p !== null ? (p.data || p.url || p.src || '') : p;
+        if (typeof val === 'string' && val.trim()) {
+          return saveBase64IncidentPhoto(val.trim(), `${filenamePrefix}_${idx + 1}`);
+        }
+        return '';
+      })
+      .filter(Boolean);
+  }
+
   /**
    * Stage 1: Submit Heads-Up Notification (within 1 hour)
    */
@@ -485,6 +501,9 @@ export class IncidentsService implements OnModuleInit {
     const headsUp = this.headsUpRepo.create({
       incidentId: savedIncident.id,
       categories: dto.categories || [],
+      photos: dto.photos && Array.isArray(dto.photos) && dto.photos.length > 0
+        ? this.normalizeAndSaveIncidentPhotos(dto.photos, `hu_photo_${savedIncident.id}`)
+        : undefined,
       descriptionWhatHappened: dto.descriptionWhatHappened,
       descriptionConsequence: dto.descriptionConsequence,
       isEnvironmental: dto.isEnvironmental || false,
@@ -654,6 +673,11 @@ export class IncidentsService implements OnModuleInit {
     if (dto.noFurtherInvestigation !== undefined) {
       headsUp.noFurtherInvestigation = dto.noFurtherInvestigation;
       incident.noFurtherInvestigation = dto.noFurtherInvestigation;
+    }
+    if (dto.photos !== undefined) {
+      headsUp.photos = Array.isArray(dto.photos)
+        ? this.normalizeAndSaveIncidentPhotos(dto.photos, `hu_photo_${incidentId}`)
+        : [];
     }
     if (dto.signature !== undefined) {
       headsUp.signature = dto.signature ? saveBase64Signature(dto.signature, `sig_headsup_${incidentId}`) : headsUp.signature;
@@ -872,7 +896,7 @@ export class IncidentsService implements OnModuleInit {
       initialReport.signature = dto.signature ? saveBase64Signature(dto.signature, `sig_initial_${incidentId}`) : undefined;
     }
 
-    initialReport.photos = dto.photos || [];
+    initialReport.photos = this.normalizeAndSaveIncidentPhotos(dto.photos, `ir_photo_${incidentId}`);
     if (dto.categories && Array.isArray(dto.categories)) initialReport.categories = dto.categories;
     initialReport.hasInjuryIllness = dto.hasInjuryIllness || false;
     initialReport.natureOfInjury = dto.natureOfInjury;
@@ -1131,15 +1155,7 @@ export class IncidentsService implements OnModuleInit {
       investigation.postSeverity = dto.postSeverity !== undefined ? Number(dto.postSeverity) : Number(dto.severityAfter);
     }
     if (dto.photos !== undefined && Array.isArray(dto.photos) && dto.photos.length > 0) {
-      const incomingPhotos = Array.isArray(dto.photos) ? dto.photos : [dto.photos];
-      investigation.photos = incomingPhotos
-        .map((p: any, idx: number) => {
-          if (typeof p === 'string' && p.trim()) {
-            return saveBase64IncidentPhoto(p, `inv_photo_${incidentId}_${idx + 1}`);
-          }
-          return p;
-        })
-        .filter(Boolean);
+      investigation.photos = this.normalizeAndSaveIncidentPhotos(dto.photos, `inv_photo_${incidentId}`);
     } else if (!investigation.photos || (Array.isArray(investigation.photos) && investigation.photos.length === 0)) {
       const ir = await this.initialReportRepo.findOne({ where: { incidentId } });
       if (ir?.photos && Array.isArray(ir.photos) && ir.photos.length > 0) {

@@ -80,6 +80,10 @@ export class CreateHeadsUpDto {
   @IsOptional()
   categories?: string[];
 
+  @IsArray()
+  @IsOptional()
+  photos?: string[];
+
   @Transform(({ value }) => {
     if (value === undefined) return undefined;
     if (value === null) return null;

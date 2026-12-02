@@ -47,6 +47,9 @@ export class IncidentNotificationGroupMember {
   @Column({ type: 'boolean', default: true })
   isInAppEnabled: boolean;
 
+  @Column({ type: 'boolean', default: false })
+  isManualContact: boolean;
+
   @Column({ type: 'int', nullable: true })
   addedByUserId: number;
 
