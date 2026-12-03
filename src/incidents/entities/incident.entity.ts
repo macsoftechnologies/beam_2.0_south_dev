@@ -112,6 +112,9 @@ export class Incident {
   @Column({ name: 'reporter_email', type: 'varchar', length: 255, nullable: true })
   reporterEmail?: string;
 
+  @Column({ name: 'reporter_phone', type: 'varchar', length: 100, nullable: true })
+  reporterPhone?: string;
+
   @Column({ name: 'reporter_id', type: 'int', nullable: true })
   reporterId?: number;
 

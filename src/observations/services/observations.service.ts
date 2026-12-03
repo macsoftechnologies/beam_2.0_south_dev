@@ -94,6 +94,12 @@ export class ObservationsService implements OnModuleInit {
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`sub_contractor\` VARCHAR(255) NULL;`);
       } catch {}
+      try {
+        await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`created_by_email\` VARCHAR(255) NULL;`);
+      } catch {}
+      try {
+        await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`created_by_phone\` VARCHAR(100) NULL;`);
+      } catch {}
 
       await this.logRepo.query(`
         CREATE TABLE IF NOT EXISTS \`observation_action_logs\` (
@@ -120,6 +126,50 @@ export class ObservationsService implements OnModuleInit {
     } catch (err) {
       this.logger.error('❌ Failed to auto-create observations tables in MySQL', err);
     }
+  }
+
+  /**
+   * Resolve creator email & phone from users + employees tables when not explicitly stored.
+   */
+  private async resolveCreatorContact(userId?: number, userName?: string): Promise<{ email?: string; phone?: string }> {
+    try {
+      if (userId) {
+        const rows = await this.obsRepo.query(
+          `SELECT e.email, e.phonenumber AS phone
+           FROM users u
+           LEFT JOIN employees e ON e.id = u.empId
+           WHERE u.id = ?
+           LIMIT 1`,
+          [Number(userId)],
+        );
+        if (rows && rows.length > 0 && (rows[0].email || rows[0].phone)) {
+          return {
+            email: rows[0].email || undefined,
+            phone: rows[0].phone || undefined,
+          };
+        }
+      }
+      if (userName && userName.trim()) {
+        const clean = userName.trim();
+        const rows = await this.obsRepo.query(
+          `SELECT e.email, e.phonenumber AS phone
+           FROM users u
+           LEFT JOIN employees e ON e.id = u.empId
+           WHERE u.username = ? OR e.employeeName = ?
+           LIMIT 1`,
+          [clean, clean],
+        );
+        if (rows && rows.length > 0 && (rows[0].email || rows[0].phone)) {
+          return {
+            email: rows[0].email || undefined,
+            phone: rows[0].phone || undefined,
+          };
+        }
+      }
+    } catch {
+      // Ignore lookup fallback errors
+    }
+    return {};
   }
 
   /**
@@ -193,6 +243,10 @@ export class ObservationsService implements OnModuleInit {
       }
     }
 
+    const resolvedCreatorContact = (!dto.createdByEmail?.trim() || !dto.createdByPhone?.trim())
+      ? await this.resolveCreatorContact(dto.createdByUserId, dto.createdByUserName)
+      : {};
+
     const observation = this.obsRepo.create({
       observationNumber,
       observationType: obsType,
@@ -223,6 +277,8 @@ export class ObservationsService implements OnModuleInit {
       closureComments: obsType === ObservationType.POSITIVE ? 'Observation verified, documented, and closed in accordance with applicable project HSE requirements.' : undefined,
       createdByUserId: dto.createdByUserId,
       createdByUserName: dto.createdByUserName || 'Safety Officer',
+      createdByEmail: dto.createdByEmail?.trim() || resolvedCreatorContact.email || undefined,
+      createdByPhone: dto.createdByPhone?.trim() || resolvedCreatorContact.phone || undefined,
       createdByContractorId: dto.createdByContractorId,
       createdByRole: dto.createdByRole || 'DEPARTMENT',
     });
@@ -749,6 +805,16 @@ export class ObservationsService implements OnModuleInit {
 
     if (!observation) {
       throw new NotFoundException(`Observation with ID or number "${idOrNumber}" not found`);
+    }
+
+    if (!observation.createdByEmail || !observation.createdByPhone) {
+      const resolvedContact = await this.resolveCreatorContact(observation.createdByUserId, observation.createdByUserName);
+      if (!observation.createdByEmail && resolvedContact.email) {
+        observation.createdByEmail = resolvedContact.email;
+      }
+      if (!observation.createdByPhone && resolvedContact.phone) {
+        observation.createdByPhone = resolvedContact.phone;
+      }
     }
 
     const history = await this.logRepo.find({

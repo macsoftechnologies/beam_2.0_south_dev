@@ -131,6 +131,12 @@ export class Observation {
   @Column({ name: 'created_by_user_name', type: 'varchar', length: 255, nullable: true })
   createdByUserName?: string;
 
+  @Column({ name: 'created_by_email', type: 'varchar', length: 255, nullable: true })
+  createdByEmail?: string;
+
+  @Column({ name: 'created_by_phone', type: 'varchar', length: 100, nullable: true })
+  createdByPhone?: string;
+
   @Column({ name: 'created_by_contractor_id', type: 'int', nullable: true })
   createdByContractorId?: number;
 

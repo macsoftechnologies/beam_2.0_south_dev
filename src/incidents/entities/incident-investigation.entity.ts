@@ -135,6 +135,9 @@ export class IncidentInvestigation {
   @Column({ name: 'submitted_by_email', type: 'varchar', length: 255, nullable: true })
   submittedByEmail?: string;
 
+  @Column({ name: 'submitted_by_phone', type: 'varchar', length: 100, nullable: true })
+  submittedByPhone?: string;
+
   @Column({ name: 'submitted_by_id', type: 'int', nullable: true })
   submittedById?: number;
 

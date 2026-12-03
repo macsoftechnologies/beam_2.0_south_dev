@@ -294,6 +294,10 @@ export class CreateInitialReportDto {
   @IsOptional()
   submittedByEmail?: string;
 
+  @IsString()
+  @IsOptional()
+  submittedByPhone?: string;
+
   @IsOptional()
   submittedById?: number;
 

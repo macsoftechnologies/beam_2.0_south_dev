@@ -263,6 +263,10 @@ export class IncidentsService implements OnModuleInit {
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`easy_code\` VARCHAR(100) NULL`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`anticipated_absence\` VARCHAR(255) NULL`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`description\` TEXT NULL`,
+        `ALTER TABLE \`incidents\` ADD COLUMN \`reporter_phone\` VARCHAR(100) NULL`,
+        `ALTER TABLE \`incident_headsup\` ADD COLUMN \`submitted_by_phone\` VARCHAR(100) NULL`,
+        `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`submitted_by_phone\` VARCHAR(100) NULL`,
+        `ALTER TABLE \`incident_investigations\` ADD COLUMN \`submitted_by_phone\` VARCHAR(100) NULL`,
       ];
 
       for (const q of alterQueries) {
@@ -335,6 +339,50 @@ export class IncidentsService implements OnModuleInit {
     } catch (err) {
       this.logger.error('❌ Failed to auto-create incident tables in MySQL', err);
     }
+  }
+
+  /**
+   * Resolve submitter email & phone from users + employees tables when not explicitly stored.
+   */
+  private async resolveUserContact(userId?: number, userName?: string): Promise<{ email?: string; phone?: string }> {
+    try {
+      if (userId) {
+        const rows = await this.incidentRepo.query(
+          `SELECT e.email, e.phonenumber AS phone
+           FROM users u
+           LEFT JOIN employees e ON e.id = u.empId
+           WHERE u.id = ?
+           LIMIT 1`,
+          [Number(userId)],
+        );
+        if (rows && rows.length > 0 && (rows[0].email || rows[0].phone)) {
+          return {
+            email: rows[0].email || undefined,
+            phone: rows[0].phone || undefined,
+          };
+        }
+      }
+      if (userName && userName.trim()) {
+        const clean = userName.trim();
+        const rows = await this.incidentRepo.query(
+          `SELECT e.email, e.phonenumber AS phone
+           FROM users u
+           LEFT JOIN employees e ON e.id = u.empId
+           WHERE u.username = ? OR e.employeeName = ?
+           LIMIT 1`,
+          [clean, clean],
+        );
+        if (rows && rows.length > 0 && (rows[0].email || rows[0].phone)) {
+          return {
+            email: rows[0].email || undefined,
+            phone: rows[0].phone || undefined,
+          };
+        }
+      }
+    } catch {
+      // Ignore lookup fallback errors
+    }
+    return {};
   }
 
   /**
@@ -489,7 +537,8 @@ export class IncidentsService implements OnModuleInit {
       slaInitialDue,
       slaInvestigationDue,
       reporterId: dto.submittedById ? Number(dto.submittedById) : undefined,
-      reporterEmail: dto.submittedByEmail || undefined,
+      reporterEmail: dto.submittedByEmail?.trim() || (await this.resolveUserContact(dto.submittedById, dto.submittedBy)).email || undefined,
+      reporterPhone: dto.submittedByPhone?.trim() || (await this.resolveUserContact(dto.submittedById, dto.submittedBy)).phone || undefined,
     });
 
     if (dto.locationMapImage) {
@@ -515,7 +564,8 @@ export class IncidentsService implements OnModuleInit {
       immediateActions: dto.immediateActions,
       submittedBy: dto.submittedBy,
       submittedById: dto.submittedById ? Number(dto.submittedById) : undefined,
-      submittedByEmail: dto.submittedByEmail || undefined,
+      submittedByEmail: incident.reporterEmail || undefined,
+      submittedByPhone: incident.reporterPhone || undefined,
       lateSubmissionReason: dto.lateSubmissionReason || undefined,
       signature: dto.signature ? saveBase64Signature(dto.signature, `sig_headsup_${savedIncident.id}`) : undefined,
       noFurtherInvestigation: dto.noFurtherInvestigation || false,
@@ -667,7 +717,14 @@ export class IncidentsService implements OnModuleInit {
     if (dto.spillSystemEntered !== undefined) headsUp.spillSystemEntered = dto.spillSystemEntered;
     if (dto.immediateActions !== undefined) headsUp.immediateActions = dto.immediateActions;
     if (dto.submittedBy !== undefined) headsUp.submittedBy = dto.submittedBy;
-    if (dto.submittedByEmail !== undefined) headsUp.submittedByEmail = dto.submittedByEmail;
+    if (dto.submittedByEmail !== undefined) {
+      headsUp.submittedByEmail = dto.submittedByEmail;
+      incident.reporterEmail = dto.submittedByEmail;
+    }
+    if (dto.submittedByPhone !== undefined) {
+      headsUp.submittedByPhone = dto.submittedByPhone;
+      incident.reporterPhone = dto.submittedByPhone;
+    }
     if (dto.submittedById !== undefined) headsUp.submittedById = Number(dto.submittedById);
     if (dto.lateSubmissionReason !== undefined) headsUp.lateSubmissionReason = dto.lateSubmissionReason;
     if (dto.noFurtherInvestigation !== undefined) {
@@ -908,8 +965,14 @@ export class IncidentsService implements OnModuleInit {
     initialReport.injuryOtherText = dto.injuryOtherText;
     initialReport.bodyPartsInjured = dto.bodyPartsInjured;
     if (dto.lateSubmissionReason !== undefined) initialReport.lateSubmissionReason = dto.lateSubmissionReason;
-    if (dto.submittedByEmail) initialReport.submittedByEmail = dto.submittedByEmail;
     if (dto.submittedById) initialReport.submittedById = Number(dto.submittedById);
+    const irFallbackContact = (!dto.submittedByEmail?.trim() || !dto.submittedByPhone?.trim())
+      ? await this.resolveUserContact(dto.submittedById || initialReport.submittedById, dto.submittedBy || initialReport.submittedBy)
+      : {};
+    if (dto.submittedByEmail?.trim()) initialReport.submittedByEmail = dto.submittedByEmail.trim();
+    else if (!initialReport.submittedByEmail && irFallbackContact.email) initialReport.submittedByEmail = irFallbackContact.email;
+    if (dto.submittedByPhone?.trim()) initialReport.submittedByPhone = dto.submittedByPhone.trim();
+    else if (!initialReport.submittedByPhone && irFallbackContact.phone) initialReport.submittedByPhone = irFallbackContact.phone;
 
     initialReport.injuredPersonName = dto.injuredPersonName;
     initialReport.injuredPersonCompany = dto.injuredPersonCompany;
@@ -1139,8 +1202,15 @@ export class IncidentsService implements OnModuleInit {
     if (dto.environmentalDetails !== undefined) investigation.environmentalDetails = dto.environmentalDetails;
     if (dto.propertyDamageDetails !== undefined) investigation.propertyDamageDetails = dto.propertyDamageDetails;
     if (dto.lateSubmissionReason !== undefined) investigation.lateSubmissionReason = dto.lateSubmissionReason;
-    if (dto.submittedByEmail !== undefined) investigation.submittedByEmail = dto.submittedByEmail;
     if (dto.submittedById !== undefined) investigation.submittedById = Number(dto.submittedById);
+    const invActorName = (Array.isArray(dto.signatures) && dto.signatures.length > 0) ? dto.signatures[0]?.name : dto.editedBy;
+    const invFallbackContact = (!dto.submittedByEmail?.trim() || !dto.submittedByPhone?.trim())
+      ? await this.resolveUserContact(dto.submittedById || investigation.submittedById, invActorName)
+      : {};
+    if (dto.submittedByEmail !== undefined && dto.submittedByEmail?.trim()) investigation.submittedByEmail = dto.submittedByEmail.trim();
+    else if (!investigation.submittedByEmail && invFallbackContact.email) investigation.submittedByEmail = invFallbackContact.email;
+    if (dto.submittedByPhone !== undefined && dto.submittedByPhone?.trim()) investigation.submittedByPhone = dto.submittedByPhone.trim();
+    else if (!investigation.submittedByPhone && invFallbackContact.phone) investigation.submittedByPhone = invFallbackContact.phone;
     if (dto.team !== undefined) (investigation as any).team = dto.team;
     if (dto.witnesses !== undefined) (investigation as any).witnesses = dto.witnesses;
     if (dto.effectDescription !== undefined || dto.effect !== undefined) {
@@ -1857,6 +1927,40 @@ export class IncidentsService implements OnModuleInit {
       if (needsSave) {
         await this.incidentRepo.save(incident);
       }
+    }
+
+    // Populate missing submitter contact details for historical records
+    if (!incident.reporterEmail || !incident.reporterPhone) {
+      const repContact = await this.resolveUserContact(
+        incident.reporterId || headsUp?.submittedById,
+        headsUp?.submittedBy,
+      );
+      if (!incident.reporterEmail && repContact.email) incident.reporterEmail = repContact.email;
+      if (!incident.reporterPhone && repContact.phone) incident.reporterPhone = repContact.phone;
+    }
+    if (headsUp && (!headsUp.submittedByEmail || !headsUp.submittedByPhone)) {
+      const huContact = await this.resolveUserContact(
+        headsUp.submittedById || incident.reporterId,
+        headsUp.submittedBy,
+      );
+      if (!headsUp.submittedByEmail) headsUp.submittedByEmail = huContact.email || incident.reporterEmail;
+      if (!headsUp.submittedByPhone) headsUp.submittedByPhone = huContact.phone || incident.reporterPhone;
+    }
+    if (initialReport && (!initialReport.submittedByEmail || !initialReport.submittedByPhone)) {
+      const irContact = await this.resolveUserContact(
+        initialReport.submittedById || incident.reporterId,
+        initialReport.submittedBy,
+      );
+      if (!initialReport.submittedByEmail && irContact.email) initialReport.submittedByEmail = irContact.email;
+      if (!initialReport.submittedByPhone && irContact.phone) initialReport.submittedByPhone = irContact.phone;
+    }
+    if (investigation && (!investigation.submittedByEmail || !investigation.submittedByPhone)) {
+      const invSigName = Array.isArray(investigation.signatures) && investigation.signatures.length > 0
+        ? investigation.signatures[0]?.name
+        : undefined;
+      const invContact = await this.resolveUserContact(investigation.submittedById, invSigName);
+      if (!investigation.submittedByEmail && invContact.email) investigation.submittedByEmail = invContact.email;
+      if (!investigation.submittedByPhone && invContact.phone) investigation.submittedByPhone = invContact.phone;
     }
 
     return {

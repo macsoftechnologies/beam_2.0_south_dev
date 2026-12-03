@@ -119,6 +119,10 @@ export class UpdateInvestigationDto {
   @IsOptional()
   submittedByEmail?: string;
 
+  @IsString()
+  @IsOptional()
+  submittedByPhone?: string;
+
   @IsOptional()
   submittedById?: number;
 

@@ -365,8 +365,7 @@ export class SafetyInspectionPdfService {
         const status = String(item.status || 'na').toLowerCase();
         let badgeLabel = 'NOT APPLICABLE';
         if (status === 'green') badgeLabel = 'PASSED';
-        else if (status === 'yellow') badgeLabel = 'WARNING / ISSUE';
-        else if (status === 'red') badgeLabel = 'CRITICAL';
+        else if (status === 'yellow' || status === 'red') badgeLabel = 'SAFETY OBSERVATION';
 
         // Photos
         let photos: string[] = [];

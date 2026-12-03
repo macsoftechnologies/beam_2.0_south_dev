@@ -124,6 +124,14 @@ export class CreateObservationDto {
   @IsOptional()
   createdByUserName?: string;
 
+  @IsString()
+  @IsOptional()
+  createdByEmail?: string;
+
+  @IsString()
+  @IsOptional()
+  createdByPhone?: string;
+
   @IsOptional()
   @Transform(({ value }) => (value === '' || value === null || value === undefined ? undefined : Number(value)))
   createdByContractorId?: number;
