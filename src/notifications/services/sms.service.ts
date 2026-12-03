@@ -5,32 +5,16 @@ import { formatSmsWithSite, resolveProjectSiteName } from '../../common/utils/pr
 @Injectable()
 export class SmsService {
   private readonly logger = new Logger(SmsService.name);
-  private twilioClient: any = null;
-  private readonly messagingServiceSid: string;
 
   constructor(@Optional() private readonly configService?: ConfigService) {
-    const accountSid = this.configService?.get<string>('TWILIO_ACCOUNT_SID')?.trim();
-    const authToken = this.configService?.get<string>('TWILIO_AUTH_TOKEN')?.trim();
-    this.messagingServiceSid = this.configService?.get<string>('TWILIO_MESSAGING_SERVICE_SID')?.trim() || 'MGb53b30d757d11e8a4d038c1948ec8991';
-
-    if (accountSid && authToken) {
-      try {
-        const twilio = require('twilio');
-        this.twilioClient = new twilio(accountSid, authToken);
-        this.logger.log(`[SmsService] Initialized Twilio client successfully.`);
-      } catch (err: any) {
-        this.logger.warn(`[SmsService] Failed to initialize Twilio client: ${err.message}`);
-      }
-    } else {
-      this.logger.warn(`[SmsService] Twilio credentials missing in .env. SMS will be logged to console.`);
-    }
+    this.logger.log(`[SmsService] SMS sending is disabled in development. All outgoing SMS messages will be suppressed.`);
   }
 
   /**
    * Format phone number to international E.164
    */
   private formatPhoneNumber(phoneNumber: string): string {
-    let clean = String(phoneNumber || '').trim();
+    const clean = String(phoneNumber || '').trim();
     if (!clean) return '';
 
     if (clean.startsWith('00')) {
@@ -55,7 +39,7 @@ export class SmsService {
   }
 
   /**
-   * Send SMS via Twilio
+   * SMS dispatch is disabled in development; logs and suppresses all outgoing SMS messages.
    */
   async sendSms(phoneNumber: string, messageBody: string): Promise<boolean> {
     const to = this.formatPhoneNumber(phoneNumber);
@@ -65,23 +49,7 @@ export class SmsService {
     }
 
     const formattedBody = formatSmsWithSite(messageBody, this.getProjectSiteName());
-
-    if (!this.twilioClient) {
-      this.logger.log(`[SMS Dispatched (Dev Log)] To: ${to} | Message: "${formattedBody}"`);
-      return true;
-    }
-
-    try {
-      const message = await this.twilioClient.messages.create({
-        messagingServiceSid: this.messagingServiceSid,
-        body: formattedBody,
-        to,
-      });
-      this.logger.log(`[SmsService] SMS sent successfully to ${to}, SID: ${message.sid}`);
-      return true;
-    } catch (err: any) {
-      this.logger.error(`[SmsService] Failed to send SMS to ${to}: ${err.code ? `[Code ${err.code}] ` : ''}${err.message}`);
-      return false;
-    }
+    this.logger.log(`[SMS Disabled] SMS sending is disabled in development. Suppressed SMS to: ${to} | Message: "${formattedBody}"`);
+    return false;
   }
 }

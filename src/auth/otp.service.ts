@@ -1,23 +1,10 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 @Injectable()
 export class OtpService {
-  private twilioClient: any;
-
-  constructor(private configService: ConfigService) {
-    try {
-      const twilio = require('twilio');
-      const accountSid = this.configService.get<string>('TWILIO_ACCOUNT_SID')?.trim();
-      const authToken = this.configService.get<string>('TWILIO_AUTH_TOKEN')?.trim();
-      if (accountSid && authToken) {
-        this.twilioClient = new twilio(accountSid, authToken);
-      } else {
-        console.warn('[Twilio] Missing TWILIO_ACCOUNT_SID or TWILIO_AUTH_TOKEN in environment variables.');
-      }
-    } catch (error) {
-      console.warn('[Twilio] Initialization error:', error.message);
-    }
+  constructor(@Optional() private configService?: ConfigService) {
+    console.log('[OtpService] SMS OTP sending is disabled in development.');
   }
 
   /**

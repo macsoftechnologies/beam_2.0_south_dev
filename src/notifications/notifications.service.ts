@@ -934,14 +934,13 @@ export class NotificationsService {
         message = `Safety Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'Finding'}) assigned to ${contractorName || 'your company'} has been escalated${incCase} by ${actorDisplayName}.${reasonText}`;
 
         const incidentId = extraData?.escalatedIncidentId || observation.id;
-        const incidentLink = this.getIncidentDirectLink(incidentId);
 
         const imContractorUsers = await this.getContractorUsersForIncidentManagementByCompany(
           contractorName,
           contractorId ?? undefined,
         );
 
-        console.log(`[Notification] Dispatching ESCALATION alert to ${imContractorUsers.length} contractor user(s) with Incident Management access for company "${contractorName}"`);
+        console.log(`[Notification] Dispatching ESCALATION in-app alert to ${imContractorUsers.length} contractor user(s) with Incident Management access for company "${contractorName}"`);
 
         for (const rx of imContractorUsers) {
           // 1. In-App Notification (marked for both Incident & Observation modules)
@@ -973,53 +972,6 @@ export class NotificationsService {
           ).catch(err => {
             console.error(`[Notification] In-app notification error to ${rx.id} for escalated observation:`, err);
           });
-
-          const projectSiteName = this.getProjectSiteName();
-
-          // 2. Email Dispatch with Direct Incident Link
-          if (rx.email) {
-            const emailSubject = `[${projectSiteName}] Incident Alert: Observation ${observation.observationNumber} Escalated to Incident ${extraData?.incidentCaseNumber || ''} (${rx.companyName || contractorName})`;
-            const emailHtml = this.buildIncidentEmailHtml({
-              title,
-              message,
-              caseNumber: extraData?.incidentCaseNumber || `INC-${incidentId}`,
-              stepName: 'Heads-Up Notification (Escalated)',
-              categoryName: observation.safetyCategory || observation.subject || 'Incident',
-              incidentId,
-              badgeText: 'Observation Escalated',
-              badgeColor: '#fee2e2',
-              badgeTextColor: '#991b1b',
-              borderColor: '#e11d48',
-              extraRows: [
-                { label: 'Origin Observation', value: observation.observationNumber },
-                { label: 'Company Involved', value: rx.companyName || contractorName || 'N/A' },
-                { label: 'Risk Level', value: observation.riskLevel || 'N/A' },
-                { label: 'Escalated By', value: actorDisplayName },
-                ...(extraRemarks ? [{ label: 'Escalation Reason', value: extraRemarks }] : []),
-              ],
-            });
-
-            await this.emailService.sendEmail({
-              to: rx.email,
-              subject: emailSubject,
-              text: `${title}\n\n${message}\n\nProject Site: ${projectSiteName}\nIncident: ${extraData?.incidentCaseNumber || ''}\nObservation: ${observation.observationNumber}\nCompany Involved: ${rx.companyName || contractorName}\nEscalated By: ${actorDisplayName}${extraRemarks ? `\nReason: ${extraRemarks}` : ''}\n\nView Incident Details:\n${incidentLink}`,
-              html: emailHtml,
-            }).catch(emailErr => {
-              console.error(`[Notification] Email error to ${rx.email} for escalated observation ${observation.observationNumber}:`, emailErr);
-            });
-          } else {
-            console.warn(`[Notification] No email for contractor user ${rx.name} (ID: ${rx.id}) on escalation`);
-          }
-
-          // 3. SMS Dispatch
-          if (rx.phone) {
-            const smsText = `[${projectSiteName}] Safety Alert: Observation ${observation.observationNumber} involving ${rx.companyName || contractorName} escalated to Incident ${extraData?.incidentCaseNumber || ''} by ${actorDisplayName}.${extraRemarks ? ` Reason: ${extraRemarks}.` : ''} Link: ${incidentLink}`;
-            await this.smsService.sendSms(rx.phone, smsText).catch(smsErr => {
-              console.error(`[Notification] SMS error to ${rx.phone} for escalated observation ${observation.observationNumber}:`, smsErr);
-            });
-          } else {
-            console.warn(`[Notification] No phone for contractor user ${rx.name} (ID: ${rx.id}) on escalation`);
-          }
         }
 
         return;
@@ -1128,15 +1080,10 @@ export class NotificationsService {
       // Deduplicate recipients
       const uniqueRecipients = Array.from(new Map(recipients.map(u => [u.id, u])).values());
 
-      // Fetch live contacts (email & phone) for recipients
-      const contactsMap = await this.resolveLiveUserContacts(uniqueRecipients.map(u => u.id));
-
       for (const rx of uniqueRecipients) {
         if (actorUserId !== undefined && actorUserId !== null && rx.id === actorUserId) {
           continue;
         }
-
-        const contact = contactsMap.get(rx.id);
 
         // 1. In-App Notification
         await this.notificationRepo.save(
@@ -1164,97 +1111,8 @@ export class NotificationsService {
             }),
           }),
         );
-
-        // In-app notification saved successfully for rx
       }
-
-      // 2. DISPATCH SMS & EMAIL NOTIFICATIONS TO CONTRACTOR USERS
-      // Rule:
-      // - When Department (or Admin/Safety Officer) opens/submits or reassigns an observation,
-      //   contractor users of that assigned contractor company with Safety Observation module access receive In-App, SMS and Email.
-      // - When contractor creates an observation, DO NOT send In-App, SMS or Email to department or contractor users.
-      // - When observation is assigned to Department / "NNE", DO NOT send notifications to contractor or department users.
-      const isAssignedToDepartment =
-        this.isDepartmentCompanyName(contractorName) ||
-        this.isDepartmentCompanyName(matchedContractorName);
-
-      const shouldSendExternalAlerts =
-        (actionType === 'CREATED' || actionType === 'REASSIGNED') &&
-        !isActorContractor &&
-        !isAssignedToDepartment &&
-        String(observation.observationType || '').toUpperCase() !== 'POSITIVE';
-
-      if (shouldSendExternalAlerts) {
-        const dispatchUsers = resolvedContractorUsers;
-
-        console.log(
-          `[Notification] Dispatching observation ${actionType} SMS & Email to ${dispatchUsers.length} contractor user(s) for company "${matchedContractorName || contractorName}"`,
-        );
-
-        const directLink = this.getObservationDirectLink(observation.id);
-        const effectiveCompanyName = matchedContractorName || contractorName || 'Contractor';
-
-        const locationParts = [
-          observation.buildingName,
-          observation.floorLevel,
-          observation.specificLocation,
-        ].filter(Boolean);
-        const locationText = locationParts.length > 0 ? locationParts.join(' - ') : undefined;
-
-        for (const u of dispatchUsers) {
-          if (actorUserId !== undefined && actorUserId !== null && u.id === actorUserId) {
-            continue;
-          }
-
-          const recipientCompany = u.companyName || effectiveCompanyName;
-          const projectSiteName = this.getProjectSiteName();
-
-          // 1. Send SMS
-          if (u.phone) {
-            const smsText = `[${projectSiteName}] Safety Alert: Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'New Finding'}) has been assigned to ${recipientCompany} by ${actorDisplayName}. Please review and take corrective action: ${directLink}`;
-            await this.smsService.sendSms(u.phone, smsText).catch((smsErr) => {
-              console.error(`[Notification] SMS error to ${u.phone} for observation ${observation.observationNumber}:`, smsErr);
-            });
-          } else {
-            console.warn(`[Notification] No phone number for contractor user ${u.name || u.username} (ID: ${u.id}) for observation ${observation.observationNumber}`);
-          }
-
-          // 2. Send Email
-          if (u.email) {
-            const emailSubject = `[${projectSiteName}] Safety Observation Alert: ${observation.observationNumber} - Assigned to ${recipientCompany}`;
-            const emailHtml = this.buildObservationEmailHtml({
-              title: actionType === 'REASSIGNED' ? 'Safety Observation Reassigned' : 'New Safety Observation Assigned',
-              message: `Safety Observation ${observation.observationNumber} (${observation.subject || observation.safetyCategory || 'Safety Finding'}) has been assigned to ${recipientCompany} by ${actorDisplayName}. Please review the details and submit required corrective actions.`,
-              observationNumber: observation.observationNumber,
-              observationId: observation.id,
-              subject: observation.subject || 'Safety Observation Finding',
-              categoryName: observation.safetyCategory || 'Safety Observation',
-              riskLevel: observation.riskLevel || 'N/A',
-              contractorName: recipientCompany,
-              locationText,
-              badgeText: actionType === 'REASSIGNED' ? 'Observation Reassigned' : 'New Observation Assigned',
-              badgeColor: '#fee2e2',
-              badgeTextColor: '#991b1b',
-              borderColor: '#ef4444',
-              extraRows: [
-                { label: 'Assigned By', value: `${actorDisplayName}${actorRole ? ` (${actorRole})` : ''}` },
-                ...(extraRemarks ? [{ label: 'Remarks / Notes', value: extraRemarks }] : []),
-              ],
-            });
-
-            await this.emailService.sendEmail({
-              to: u.email,
-              subject: emailSubject,
-              text: `Project Site: ${projectSiteName}\n\nSafety Observation ${observation.observationNumber}\n\nAssigned to: ${recipientCompany}\nSubject: ${observation.subject || 'Safety Observation'}\nAssigned By: ${actorDisplayName}\n\nView details:\n${directLink}`,
-              html: emailHtml,
-            }).catch((emailErr) => {
-              console.error(`[Notification] Email error to ${u.email} for observation ${observation.observationNumber}:`, emailErr);
-            });
-          } else {
-            console.warn(`[Notification] No email address for contractor user ${u.name || u.username} (ID: ${u.id}) for observation ${observation.observationNumber}`);
-          }
-        }
-      }
+      // External SMS & Email notifications are disabled in development.
     } catch (error) {
       console.error('[Notification] Error in triggerObservationNotification:', error);
     }
@@ -2200,12 +2058,11 @@ export class NotificationsService {
     submitterUserId?: number;
   }): Promise<void> {
     try {
-      const { incident, stepName, deadlineDate, submissionDate, lateReason, submitterName, submitterEmail, submitterUserId } = options;
+      const { incident, stepName, deadlineDate, submissionDate, lateReason, submitterUserId } = options;
       const caseNumber = incident.caseNumber || `INC-${incident.id}`;
       const categoryName = Array.isArray(incident.categories) && incident.categories.length > 0
         ? incident.categories.join(', ')
         : (incident.category || incident.type || 'Incident');
-      const incidentLink = this.getIncidentDirectLink(incident.id);
 
       const formatDt = (d: any) => {
         if (!d) return '-';
@@ -2228,52 +2085,19 @@ export class NotificationsService {
       // Resolve the original incident submitter
       const originalSubmitter = await this.findIncidentSubmitterUser(incident);
 
-      // Collect target recipients (both the original incident submitter and current submitter if available)
-      const recipientEmails = new Set<string>();
+      // Collect target in-app recipient user IDs
       const recipientUserIds = new Set<number>();
 
-      if (originalSubmitter?.email && originalSubmitter.email.includes('@')) {
-        recipientEmails.add(originalSubmitter.email.trim());
-      }
       if (originalSubmitter?.userId) {
         recipientUserIds.add(originalSubmitter.userId);
       }
 
-      if (submitterEmail && typeof submitterEmail === 'string' && submitterEmail.includes('@')) {
-        recipientEmails.add(submitterEmail.trim());
-      }
       if (submitterUserId) {
         recipientUserIds.add(submitterUserId);
       }
 
-      console.log(`[Notification] Late submission detected for Incident ${caseNumber} (${stepName}). Found ${recipientEmails.size} recipient email(s): ${Array.from(recipientEmails).join(', ')}`);
-
-      const projectSiteName = this.getProjectSiteName();
       const title = `Late Form Submission: ${stepName}`;
       const message = `The ${stepName} for incident ${caseNumber} (${categoryName}) was submitted after the scheduled deadline (${deadlineStr}). The reason provided for the late submission is recorded below.`;
-      const emailSubject = `[${projectSiteName}] Late Submission Alert: ${caseNumber} - ${stepName}`;
-
-      const emailHtml = this.buildIncidentEmailHtml({
-        title,
-        message,
-        caseNumber,
-        stepName,
-        categoryName,
-        incidentId: incident.id,
-        badgeText: 'Deadline Exceeded',
-        badgeColor: '#fee2e2',
-        badgeTextColor: '#991b1b',
-        borderColor: '#dc2626',
-        extraRows: [
-          { label: 'Scheduled Deadline', value: `<span style="color: #dc2626; font-weight: 600;">${deadlineStr}</span>` },
-          { label: 'Submitted At', value: submittedStr },
-          { label: 'Submitted By', value: submitterName || originalSubmitter?.name || 'User' },
-          {
-            label: 'Late Reason',
-            value: `<div style="margin-top: 4px; padding: 10px 14px; background: #fff1f2; border: 1px solid #fecdd3; border-radius: 6px; color: #9f1239; font-weight: 600; line-height: 1.5;">${lateReason}</div>`,
-          },
-        ],
-      });
 
       // 1. Send In-App notification to the recipient user(s)
       for (const uId of recipientUserIds) {
@@ -2301,22 +2125,7 @@ export class NotificationsService {
           console.error(`[Notification] Failed to save late submission in-app notification for user ${uId}:`, err);
         });
       }
-
-      // 2. Dispatch Email directly to the user who submits the incident
-      if (recipientEmails.size > 0) {
-        for (const email of recipientEmails) {
-          await this.emailService.sendEmail({
-            to: email,
-            subject: emailSubject,
-            text: `${title}\n\n${message}\n\nProject Site: ${projectSiteName}\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nStep: ${stepName}\nDeadline: ${deadlineStr}\nSubmitted At: ${submittedStr}\nLate Reason: ${lateReason}\n\nView Incident Details:\n${incidentLink}`,
-            html: emailHtml,
-          }).catch(err => {
-            console.error(`[Notification] Failed to send late submission email to ${email}:`, err);
-          });
-        }
-      } else {
-        console.warn(`[Notification] No email address could be resolved for the incident submitter of ${caseNumber}. Checked reporterEmail, headsUp.submittedByEmail, and DB.`);
-      }
+      // External Email dispatch is disabled in development.
     } catch (err) {
       console.error('[Notification] Error in triggerIncidentLateSubmissionNotification:', err);
     }
@@ -2336,7 +2145,7 @@ export class NotificationsService {
     actorUserId?: number,
     groupKey: string = 'GROUP_1',
     isResubmission: boolean = false,
-    lateReason?: string,
+    _lateReason?: string,
   ): Promise<void> {
     try {
       const cName = contractorName || incident.contractorsInvolved || incident.contractorName || 'Contractor';
@@ -2344,16 +2153,11 @@ export class NotificationsService {
         ? incident.categories.join(', ')
         : (incident.category || incident.type || 'Incident');
       const caseNumber = incident.caseNumber || `INC-${incident.id}`;
-      const incidentLink = this.getIncidentDirectLink(incident.id);
 
-      const projectSiteName = this.getProjectSiteName();
       const title = isResubmission ? `${stepName} Resubmitted (Revised)` : `New ${stepName} Submitted`;
       const message = isResubmission
         ? `${cName} has resubmitted the revised ${stepName} report for ${categoryName} with ${caseNumber}.`
         : `${cName} has submitted the ${stepName} report for ${categoryName} with ${caseNumber}.`;
-      const emailSubject = isResubmission
-        ? `[${projectSiteName}] Incident Alert: ${caseNumber} - ${stepName} Resubmitted`
-        : `[${projectSiteName}] Incident Alert: ${caseNumber} - ${stepName} Submitted`;
 
       // Fetch configured group members for Group 1 (or specified groupKey)
       const groupUsers = await this.getIncidentNotificationGroupUsers(groupKey || 'GROUP_1');
@@ -2367,13 +2171,8 @@ export class NotificationsService {
         userId?: number;
         isManualContact: boolean;
         username: string;
-        email?: string;
-        phone?: string;
-        name?: string;
         userType?: string;
         isInAppEnabled: boolean;
-        isSmsEnabled: boolean;
-        isEmailEnabled: boolean;
       }>();
 
       for (const rx of groupUsers) {
@@ -2381,66 +2180,22 @@ export class NotificationsService {
         const hasValidUserId = parsedUId !== undefined && !isNaN(parsedUId);
         const isManual = Boolean((rx as any).isManualContact || !hasValidUserId);
 
-        if (isManual && !rx.email && !rx.phone) {
+        if (isManual) {
           continue;
         }
 
-        const recipientKey = !isManual && hasValidUserId
-          ? `user:${parsedUId}`
-          : `manual:${rx.id ?? ''}:${(rx.email || '').trim().toLowerCase()}:${(rx.phone || '').trim()}`;
+        const recipientKey = `user:${parsedUId}`;
 
         recipientMap.set(recipientKey, {
-          userId: !isManual && hasValidUserId ? parsedUId : undefined,
-          isManualContact: isManual,
-          username: rx.username || (hasValidUserId ? `User-${parsedUId}` : rx.email || rx.phone || 'Manual Contact'),
-          email: rx.email,
-          phone: rx.phone,
-          name: rx.username,
-          userType: rx.userType || (isManual ? 'Manual Contact' : 'Group Member'),
-          isInAppEnabled: isManual ? false : rx.isInAppEnabled !== false,
-          isSmsEnabled: rx.isSmsEnabled === true,
-          isEmailEnabled: rx.isEmailEnabled === true,
+          userId: parsedUId,
+          isManualContact: false,
+          username: rx.username || `User-${parsedUId}`,
+          userType: rx.userType || 'Group Member',
+          isInAppEnabled: rx.isInAppEnabled !== false,
         });
       }
 
-      const recipientSummary = Array.from(recipientMap.values())
-        .map(r => `[${r.isManualContact ? 'Manual' : `ID:${r.userId}`} (${r.username}/${r.userType}) InApp:${r.isInAppEnabled} Mail:${r.isEmailEnabled} SMS:${r.isSmsEnabled}]`)
-        .join(', ');
-      console.log(`[Notification] Dispatching Incident submission alert (${groupKey || 'GROUP_1'}) to ${recipientMap.size} recipients: ${recipientSummary}`);
-
-      const emailHtml = this.buildIncidentEmailHtml({
-        title,
-        message,
-        caseNumber,
-        stepName,
-        categoryName,
-        incidentId: incident.id,
-        badgeText: isResubmission ? 'Revision Resubmitted' : 'Report Submitted',
-        badgeColor: isResubmission ? '#fef3c7' : '#fee2e2',
-        badgeTextColor: isResubmission ? '#92400e' : '#991b1b',
-        borderColor: isResubmission ? '#f59e0b' : '#ef4444',
-        extraRows: [
-          { label: 'Contractor', value: cName },
-          { label: 'Submission Type', value: isResubmission ? 'Return to Revision Resubmission' : 'Initial Submission' },
-          ...(lateReason ? [
-            { label: 'SLA Status', value: '<span style="color: #dc2626; font-weight: 700;">Deadline Exceeded</span>' },
-            { label: 'Late Submission Reason', value: lateReason },
-          ] : []),
-        ],
-      });
-
-      // If sending to GROUP_2, generate and attach the incident report PDF
-      let group2SubmissionAttachments: Array<{ filename: string; content: Buffer; contentType: string }> | undefined = undefined;
-      if (groupKey === 'GROUP_2') {
-        try {
-          group2SubmissionAttachments = await this.generateIncidentPdfAttachment(incident.id, stepName, false, caseNumber);
-          if (group2SubmissionAttachments && group2SubmissionAttachments.length > 0) {
-            console.log(`[Notification] Generated PDF attachment for Group 2 submission email: ${group2SubmissionAttachments[0].filename} (${group2SubmissionAttachments[0].content?.length || 0} bytes)`);
-          }
-        } catch (pdfErr) {
-          console.error('[Notification] Error preparing Group 2 submission PDF attachment:', pdfErr);
-        }
-      }
+      console.log(`[Notification] Dispatching Incident submission in-app alert (${groupKey || 'GROUP_1'}) to ${recipientMap.size} system user(s)`);
 
       for (const rx of recipientMap.values()) {
         if (actorUserId !== undefined && actorUserId !== null && rx.userId !== undefined && rx.userId === actorUserId) {
@@ -2471,28 +2226,8 @@ export class NotificationsService {
             }),
           );
         }
-
-        // 2. Email Dispatch (with Incident Direct Link and PDF attachment if Group 2)
-        if (rx.isEmailEnabled && rx.email) {
-          await this.emailService.sendEmail({
-            to: rx.email,
-            subject: emailSubject,
-            text: `${title}\n\n${message}\n\nProject Site: ${projectSiteName}\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nStep: ${stepName}\nContractor: ${cName}\n\nView Incident Details:\n${incidentLink}`,
-            html: emailHtml,
-            attachments: group2SubmissionAttachments,
-          }).catch(err => {
-            console.error(`[Notification] Failed to send submission email to ${rx.email}:`, err);
-          });
-        }
-
-        // 3. SMS Dispatch (if enabled)
-        if (rx.isSmsEnabled && rx.phone) {
-          const smsText = `[${projectSiteName}] ${message} Link: ${incidentLink}`;
-          await this.smsService.sendSms(rx.phone, smsText).catch(err => {
-            console.error(`[Notification] Failed to send submission SMS to ${rx.phone}:`, err);
-          });
-        }
       }
+      // External Email & SMS dispatches are disabled in development.
     } catch (err) {
       console.error('[Notification] Error in triggerIncidentSubmissionNotification:', err);
     }
@@ -2518,7 +2253,6 @@ export class NotificationsService {
       const categoryName = Array.isArray(incident.categories) && incident.categories.length > 0
         ? incident.categories.join(', ')
         : (incident.category || incident.type || 'Incident');
-      const incidentLink = this.getIncidentDirectLink(incident.id);
 
       const stageLabel = stageReopenedTo === 'HEADS_UP'
         ? 'Heads-Up Notification'
@@ -2526,10 +2260,8 @@ export class NotificationsService {
         ? 'Initial Incident Report'
         : 'Incident Investigation Report';
 
-      const projectSiteName = this.getProjectSiteName();
       const title = `Incident Reopened: ${caseNumber}`;
       const message = `Incident ${caseNumber} (${categoryName}) has been reopened by ${reopenedBy || 'Department User'} to ${stageLabel} stage. Reason: ${reason || 'N/A'}`;
-      const emailSubject = `[${projectSiteName}] Incident Alert: ${caseNumber} - Reopened`;
 
       // Fetch configured members for Group 1 ONLY
       const groupUsers = await this.getIncidentNotificationGroupUsers('GROUP_1');
@@ -2538,37 +2270,7 @@ export class NotificationsService {
         return;
       }
 
-      console.log(`[Notification] Dispatching Incident REOPENED alert to ${groupUsers.length} member(s) in GROUP_1 for ${caseNumber}.`);
-
-      const emailHtml = this.buildIncidentEmailHtml({
-        title,
-        message,
-        caseNumber,
-        stepName: `Reopened to ${stageLabel}`,
-        categoryName,
-        incidentId: incident.id,
-        badgeText: 'Incident Reopened',
-        badgeColor: '#fef3c7',
-        badgeTextColor: '#92400e',
-        borderColor: '#f59e0b',
-        extraRows: [
-          { label: 'Reopened By', value: reopenedBy || 'Department User' },
-          { label: 'User Role', value: role || 'Department User / HSE' },
-          { label: 'Reopened Stage', value: stageLabel },
-          { label: 'Reopen Reason', value: reason || 'N/A' },
-        ],
-      });
-
-      // Try generating PDF report attachment
-      let pdfAttachments: Array<{ filename: string; content: Buffer; contentType: string }> | undefined = undefined;
-      try {
-        pdfAttachments = await this.generateIncidentPdfAttachment(incident.id, stageLabel, false, caseNumber);
-        if (pdfAttachments && pdfAttachments.length > 0) {
-          console.log(`[Notification] Generated PDF attachment for GROUP_1 reopen email: ${pdfAttachments[0].filename} (${pdfAttachments[0].content?.length || 0} bytes)`);
-        }
-      } catch (pdfErr) {
-        console.error('[Notification] Error preparing reopen PDF attachment:', pdfErr);
-      }
+      console.log(`[Notification] Dispatching Incident REOPENED in-app alert to ${groupUsers.length} member(s) in GROUP_1 for ${caseNumber}.`);
 
       for (const rx of groupUsers) {
         const isManual = Boolean((rx as any).isManualContact);
@@ -2605,28 +2307,8 @@ export class NotificationsService {
             });
           }
         }
-
-        // 2. Email Dispatch
-        if (rx.isEmailEnabled && rx.email) {
-          await this.emailService.sendEmail({
-            to: rx.email,
-            subject: emailSubject,
-            text: `${title}\n\n${message}\n\nProject Site: ${projectSiteName}\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nReopened To: ${stageLabel}\nReopened By: ${reopenedBy}\nReason: ${reason}\n\nView Incident Details:\n${incidentLink}`,
-            html: emailHtml,
-            attachments: pdfAttachments,
-          }).catch(err => {
-            console.error(`[Notification] Failed to send reopen email to GROUP_1 member ${rx.email}:`, err);
-          });
-        }
-
-        // 3. SMS Dispatch
-        if (rx.isSmsEnabled && rx.phone) {
-          const smsText = `[${projectSiteName}] ${message} Link: ${incidentLink}`;
-          await this.smsService.sendSms(rx.phone, smsText).catch(err => {
-            console.error(`[Notification] Failed to send reopen SMS to GROUP_1 member ${rx.phone}:`, err);
-          });
-        }
       }
+      // External Email & SMS dispatches are disabled in development.
     } catch (err) {
       console.error('[Notification] Error in triggerIncidentReopenedNotification:', err);
     }
@@ -2654,53 +2336,29 @@ export class NotificationsService {
         ? incident.categories.join(', ')
         : (incident.category || incident.type || 'Incident');
       const caseNumber = incident.caseNumber || `INC-${incident.id}`;
-      const incidentLink = this.getIncidentDirectLink(incident.id);
 
       let message = '';
       let title = '';
       let notifType = 'INCIDENT_APPROVED';
-      let emailSubject = '';
-
-      const projectSiteName = this.getProjectSiteName();
 
       if (isReturned) {
         message = `${approverName} has returned the ${stepName} report for revision on ${caseNumber}.${returnReason ? ` Reason: ${returnReason}` : ''}`;
         title = `${stepName} Returned for Revision`;
         notifType = 'INCIDENT_REVISION';
-        emailSubject = `[${projectSiteName}] Incident Revision Required: ${caseNumber} - ${stepName}`;
       } else if (isClosed) {
         message = `${approverName} has approved and closed incident ${caseNumber} (${categoryName}).`;
         title = 'Incident Approved & Closed';
         notifType = 'INCIDENT_CLOSED';
-        emailSubject = `[${projectSiteName}] Incident Closed: ${caseNumber}`;
       } else {
         message = `${approverName} has reviewed and approved the ${stepName} report for ${categoryName} with ${caseNumber}.`;
         title = `${stepName} Approved`;
         notifType = 'INCIDENT_APPROVED';
-        emailSubject = `[${projectSiteName}] Incident Report Approved: ${caseNumber} - ${stepName}`;
       }
-
-      const emailHtml = this.buildIncidentEmailHtml({
-        title,
-        message,
-        caseNumber,
-        stepName,
-        categoryName,
-        incidentId: incident.id,
-        badgeText: isReturned ? 'Revision Required' : isClosed ? 'Incident Closed' : 'Review Approved',
-        badgeColor: isReturned ? '#fef2f2' : isClosed ? '#e0e7ff' : '#dcfce7',
-        badgeTextColor: isReturned ? '#991b1b' : isClosed ? '#3730a3' : '#166534',
-        borderColor: isReturned ? '#ef4444' : isClosed ? '#6366f1' : '#10b981',
-        extraRows: [
-          { label: 'Reviewed / Signed By', value: approverName },
-          ...(isReturned && returnReason ? [{ label: 'Return Reason', value: returnReason }] : []),
-        ],
-      });
 
       // Target group is GROUP_1 for return to review (revision), and GROUP_2 for review OK / approval / closure
       const targetGroupKey = isReturned ? 'GROUP_1' : 'GROUP_2';
       const targetGroupUsers = await this.getIncidentNotificationGroupUsers(targetGroupKey);
-      console.log(`[Notification] Dispatching ${isReturned ? 'Return to Review' : 'Review OK / Approval'} (${stepName}) to ${targetGroupUsers.length} member(s) in ${targetGroupKey}.`);
+      console.log(`[Notification] Dispatching ${isReturned ? 'Return to Review' : 'Review OK / Approval'} (${stepName}) in-app alert to ${targetGroupUsers.length} member(s) in ${targetGroupKey}.`);
 
       // Step 1: In-App notifications sent immediately to target group members (system users only)
       for (const rx of targetGroupUsers) {
@@ -2739,43 +2397,7 @@ export class NotificationsService {
           }
         }
       }
-
-      // Step 2: Generate PDF report attachment for emails (attached to Group 2 approval emails)
-      let pdfAttachments: Array<{ filename: string; content: Buffer; contentType: string }> | undefined = undefined;
-      if (!isReturned) {
-        try {
-          pdfAttachments = await this.generateIncidentPdfAttachment(incident.id, stepName, isClosed, caseNumber);
-          if (pdfAttachments && pdfAttachments.length > 0) {
-            console.log(`[Notification] Generated PDF attachment for ${targetGroupKey} email: ${pdfAttachments[0].filename} (${pdfAttachments[0].content?.length || 0} bytes)`);
-          }
-        } catch (pdfErr) {
-          console.error(`[Notification] Error preparing ${targetGroupKey} PDF attachment:`, pdfErr);
-        }
-      }
-
-      // Step 3: Dispatch Email and SMS to all configured members of the target group
-      for (const rx of targetGroupUsers) {
-        // Email Dispatch
-        if (rx.isEmailEnabled && rx.email) {
-          await this.emailService.sendEmail({
-            to: rx.email,
-            subject: emailSubject,
-            text: `${title}\n\n${message}\n\nProject Site: ${projectSiteName}\nCase Number: ${caseNumber}\nIncident Type: ${categoryName}\nStep: ${stepName}\nReviewed By: ${approverName}${isReturned && returnReason ? `\nReason: ${returnReason}` : ''}\n\nView Incident Details:\n${incidentLink}`,
-            html: emailHtml,
-            attachments: pdfAttachments,
-          }).catch(err => {
-            console.error(`[Notification] Failed to send ${targetGroupKey} email to ${rx.email}:`, err);
-          });
-        }
-
-        // SMS Dispatch
-        if (rx.isSmsEnabled && rx.phone) {
-          const smsText = `[${projectSiteName}] ${message} Link: ${incidentLink}`;
-          await this.smsService.sendSms(rx.phone, smsText).catch(err => {
-            console.error(`[Notification] Failed to send ${targetGroupKey} SMS to ${rx.phone}:`, err);
-          });
-        }
-      }
+      // External Email & SMS dispatches are disabled in development.
     } catch (err) {
       console.error('[Notification] Error in triggerIncidentApprovalNotification:', err);
     }
