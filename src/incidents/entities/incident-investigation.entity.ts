@@ -75,6 +75,12 @@ export class IncidentInvestigation {
   @Column({ name: 'investigation_details', type: 'text', nullable: true })
   investigationDetails?: string;
 
+  @Column({ name: 'safety_category', type: 'varchar', length: 150, nullable: true })
+  safetyCategory?: string;
+
+  @Column({ name: 'subcategory', type: 'varchar', length: 255, nullable: true })
+  subcategory?: string;
+
   @Column({ name: 'fishbone_data', type: 'json', nullable: true })
   fishboneData?: FishboneCategoryData[];
 

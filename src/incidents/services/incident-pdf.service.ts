@@ -2517,6 +2517,14 @@ export class IncidentPdfService {
                 <td class="lbl">Incident Title:</td>
                 <td class="val" colspan="3"><strong>${title}</strong></td>
               </tr>
+              ${(inv.safetyCategory || inv.subcategory || initial.safetyCategory || headsUp.safetyCategory || inc.safetyCategory) ? `
+              <tr>
+                <td class="lbl">Safety Category:</td>
+                <td class="val"><strong>${inv.safetyCategory || initial.safetyCategory || headsUp.safetyCategory || inc.safetyCategory || '—'}</strong></td>
+                <td class="lbl">Subcategory:</td>
+                <td class="val"><strong>${(inv.safetyCategory ? inv.subcategory : (inv.subcategory || (initial.safetyCategory ? initial.subcategory : (headsUp.subcategory || inc.subcategory)))) || '—'}</strong></td>
+              </tr>
+              ` : ''}
               <tr>
                 <td class="lbl">Date of Incident / Occurrence (YYYY-MM-DD):</td>
                 <td class="val">${date}</td>
@@ -2597,6 +2605,14 @@ export class IncidentPdfService {
                   <span class="chk-label" style="color: #475569; font-size: 8.5px; font-weight: 700; margin-right: 6px;">Hazard / Observation Category:</span>
                   ${headsUpOtherCustomCats.map(c => `<span class="chk-item" style="margin-right: 10px;"><span class="chk-box checked">✓</span> <span class="chk-label" style="font-weight: 700;">${c}</span></span>`).join('')}
                 </td>
+              </tr>
+              ` : ''}
+              ${(headsUp.safetyCategory || headsUp.subcategory || inc.safetyCategory || inc.subcategory) ? `
+              <tr>
+                <td class="lbl">Safety Category:</td>
+                <td class="val"><strong>${headsUp.safetyCategory || inc.safetyCategory || '—'}</strong></td>
+                <td class="lbl">Subcategory:</td>
+                <td class="val"><strong>${(headsUp.safetyCategory ? headsUp.subcategory : (headsUp.subcategory || inc.subcategory)) || '—'}</strong></td>
               </tr>
               ` : ''}
             </tbody>
@@ -2763,6 +2779,14 @@ export class IncidentPdfService {
                 <td class="lbl">Incident Title:</td>
                 <td class="val" colspan="3"><strong>${title}</strong></td>
               </tr>
+              ${(inv.safetyCategory || inv.subcategory || initial.safetyCategory || headsUp.safetyCategory || inc.safetyCategory) ? `
+              <tr>
+                <td class="lbl">Safety Category:</td>
+                <td class="val"><strong>${inv.safetyCategory || initial.safetyCategory || headsUp.safetyCategory || inc.safetyCategory || '—'}</strong></td>
+                <td class="lbl">Subcategory:</td>
+                <td class="val"><strong>${(inv.safetyCategory ? inv.subcategory : (inv.subcategory || (initial.safetyCategory ? initial.subcategory : (headsUp.subcategory || inc.subcategory)))) || '—'}</strong></td>
+              </tr>
+              ` : ''}
               <tr>
                 <td class="lbl">Date of Incident / Occurrence (YYYY-MM-DD):</td>
                 <td class="val">${date}</td>
@@ -2838,6 +2862,14 @@ export class IncidentPdfService {
                   <span class="chk-label" style="color: #475569; font-size: 8.5px; font-weight: 700; margin-right: 6px;">Other Categories:</span>
                   ${initialOtherCustomCats.map(c => `<span class="chk-item" style="margin-right: 10px;"><span class="chk-box checked">✓</span> <span class="chk-label" style="font-weight: 700;">${c}</span></span>`).join('')}
                 </td>
+              </tr>
+              ` : ''}
+              ${(initial.safetyCategory || initial.subcategory || headsUp.safetyCategory || inc.safetyCategory) ? `
+              <tr>
+                <td class="lbl">Safety Category:</td>
+                <td class="val"><strong>${initial.safetyCategory || headsUp.safetyCategory || inc.safetyCategory || '—'}</strong></td>
+                <td class="lbl">Subcategory:</td>
+                <td class="val"><strong>${(initial.safetyCategory ? initial.subcategory : (initial.subcategory || headsUp.subcategory || inc.subcategory)) || '—'}</strong></td>
               </tr>
               ` : ''}
             </tbody>
@@ -3195,6 +3227,14 @@ export class IncidentPdfService {
                 <td class="lbl">Incident Title:</td>
                 <td class="val" colspan="3"><strong>${title}</strong></td>
               </tr>
+              ${(inv.safetyCategory || inv.subcategory || initial.safetyCategory || headsUp.safetyCategory || inc.safetyCategory) ? `
+              <tr>
+                <td class="lbl">Safety Category:</td>
+                <td class="val"><strong>${inv.safetyCategory || initial.safetyCategory || headsUp.safetyCategory || inc.safetyCategory || '—'}</strong></td>
+                <td class="lbl">Subcategory:</td>
+                <td class="val"><strong>${(inv.safetyCategory ? inv.subcategory : (inv.subcategory || (initial.safetyCategory ? initial.subcategory : (headsUp.subcategory || inc.subcategory)))) || '—'}</strong></td>
+              </tr>
+              ` : ''}
               <tr>
                 <td class="lbl">Date & Time:</td>
                 <td class="val">${date} @ ${time}</td>

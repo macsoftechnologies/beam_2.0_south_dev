@@ -41,6 +41,14 @@ export class CreateInitialReportDto {
 
   @IsString()
   @IsOptional()
+  safetyCategory?: string;
+
+  @IsString()
+  @IsOptional()
+  subcategory?: string;
+
+  @IsString()
+  @IsOptional()
   subContractor?: string;
   @Transform(parseOptionalSeverity)
   @IsOptional()

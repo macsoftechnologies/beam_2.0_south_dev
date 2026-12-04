@@ -8,6 +8,14 @@ export class UpdateInvestigationDto {
 
   @IsString()
   @IsOptional()
+  safetyCategory?: string;
+
+  @IsString()
+  @IsOptional()
+  subcategory?: string;
+
+  @IsString()
+  @IsOptional()
   investigationDetails?: string;
 
   @IsArray()

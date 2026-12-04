@@ -730,6 +730,8 @@ export class ObservationsService implements OnModuleInit {
       specificLocation: obs.specificLocation,
       contractorsInvolved: obs.assignedContractorName,
       categories: [obs.safetyCategory],
+      safetyCategory: obs.safetyCategory ?? undefined,
+      subcategory: obs.subcategory ?? undefined,
       descriptionWhatHappened: `[ESCALATED FROM ${obs.observationNumber}]: ${obs.description}`,
       descriptionConsequence: `Escalated safety observation due to ${obs.riskLevel} risk level.`,
       submittedBy: dto.escalatedBy,

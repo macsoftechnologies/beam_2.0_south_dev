@@ -267,6 +267,14 @@ export class IncidentsService implements OnModuleInit {
         `ALTER TABLE \`incident_headsup\` ADD COLUMN \`submitted_by_phone\` VARCHAR(100) NULL`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`submitted_by_phone\` VARCHAR(100) NULL`,
         `ALTER TABLE \`incident_investigations\` ADD COLUMN \`submitted_by_phone\` VARCHAR(100) NULL`,
+        `ALTER TABLE \`incidents\` ADD COLUMN \`safety_category\` VARCHAR(150) NULL`,
+        `ALTER TABLE \`incidents\` ADD COLUMN \`subcategory\` VARCHAR(255) NULL`,
+        `ALTER TABLE \`incident_headsup\` ADD COLUMN \`safety_category\` VARCHAR(150) NULL`,
+        `ALTER TABLE \`incident_headsup\` ADD COLUMN \`subcategory\` VARCHAR(255) NULL`,
+        `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`safety_category\` VARCHAR(150) NULL`,
+        `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`subcategory\` VARCHAR(255) NULL`,
+        `ALTER TABLE \`incident_investigations\` ADD COLUMN \`safety_category\` VARCHAR(150) NULL`,
+        `ALTER TABLE \`incident_investigations\` ADD COLUMN \`subcategory\` VARCHAR(255) NULL`,
       ];
 
       for (const q of alterQueries) {
@@ -525,6 +533,8 @@ export class IncidentsService implements OnModuleInit {
       contractorsInvolved: dto.contractorsInvolved,
       subContractor: dto.subContractor,
       categories: dto.categories || [],
+      safetyCategory: dto.safetyCategory?.trim() || undefined,
+      subcategory: dto.subcategory?.trim() || undefined,
       actualSeverity: normalizedSev.actualSeverity,
       potentialSeverity: normalizedSev.potentialSeverity,
       isHipo: dto.isHipo !== undefined ? dto.isHipo : isHipo,
@@ -550,6 +560,8 @@ export class IncidentsService implements OnModuleInit {
     const headsUp = this.headsUpRepo.create({
       incidentId: savedIncident.id,
       categories: dto.categories || [],
+      safetyCategory: dto.safetyCategory?.trim() || undefined,
+      subcategory: dto.subcategory?.trim() || undefined,
       photos: dto.photos && Array.isArray(dto.photos) && dto.photos.length > 0
         ? this.normalizeAndSaveIncidentPhotos(dto.photos, `hu_photo_${savedIncident.id}`)
         : undefined,
@@ -668,6 +680,22 @@ export class IncidentsService implements OnModuleInit {
       const hasInitialReport = Boolean(irExists && (irExists.submittedBy || irExists.submittedTime));
       if (!hasInitialReport) {
         incident.categories = cats;
+      }
+    }
+    if (dto.safetyCategory !== undefined || dto.subcategory !== undefined) {
+      const irExists = await this.initialReportRepo.findOne({ where: { incidentId } });
+      const invExists = await this.investigationRepo.findOne({ where: { incidentId } });
+      const hasLaterStage = Boolean(
+        (irExists && (irExists.submittedBy || irExists.submittedTime)) ||
+        (invExists && (invExists.investigationDetails || (invExists.signatures && invExists.signatures.length > 0)))
+      );
+      if (dto.safetyCategory !== undefined) {
+        headsUp.safetyCategory = dto.safetyCategory ? String(dto.safetyCategory).trim() : undefined;
+        if (!hasLaterStage) incident.safetyCategory = headsUp.safetyCategory;
+      }
+      if (dto.subcategory !== undefined) {
+        headsUp.subcategory = dto.subcategory ? String(dto.subcategory).trim() : undefined;
+        if (!hasLaterStage) incident.subcategory = headsUp.subcategory;
       }
     }
     const activeCatsForSev = dto.categories !== undefined
@@ -896,6 +924,13 @@ export class IncidentsService implements OnModuleInit {
       incident.categories = dto.categories;
     }
 
+    if (dto.safetyCategory !== undefined) {
+      incident.safetyCategory = dto.safetyCategory ? String(dto.safetyCategory).trim() : undefined;
+    }
+    if (dto.subcategory !== undefined) {
+      incident.subcategory = dto.subcategory ? String(dto.subcategory).trim() : undefined;
+    }
+
     if (dto.title !== undefined && typeof dto.title === 'string' && dto.title.trim()) {
       incident.title = dto.title.trim();
     }
@@ -955,6 +990,12 @@ export class IncidentsService implements OnModuleInit {
 
     initialReport.photos = this.normalizeAndSaveIncidentPhotos(dto.photos, `ir_photo_${incidentId}`);
     if (dto.categories && Array.isArray(dto.categories)) initialReport.categories = dto.categories;
+    if (dto.safetyCategory !== undefined) {
+      initialReport.safetyCategory = dto.safetyCategory ? String(dto.safetyCategory).trim() : undefined;
+    }
+    if (dto.subcategory !== undefined) {
+      initialReport.subcategory = dto.subcategory ? String(dto.subcategory).trim() : undefined;
+    }
     initialReport.hasInjuryIllness = dto.hasInjuryIllness || false;
     initialReport.natureOfInjury = dto.natureOfInjury;
     initialReport.treatmentPrescribed = dto.treatmentPrescribed;
@@ -1148,6 +1189,12 @@ export class IncidentsService implements OnModuleInit {
     if (dto.title !== undefined && typeof dto.title === 'string' && dto.title.trim()) {
       incident.title = dto.title.trim();
     }
+    if (dto.safetyCategory !== undefined) {
+      incident.safetyCategory = dto.safetyCategory ? String(dto.safetyCategory).trim() : undefined;
+    }
+    if (dto.subcategory !== undefined) {
+      incident.subcategory = dto.subcategory ? String(dto.subcategory).trim() : undefined;
+    }
     const savedIncident = await this.incidentRepo.save(incident);
 
     if (!investigation) {
@@ -1192,6 +1239,12 @@ export class IncidentsService implements OnModuleInit {
     }
 
     if (dto.investigationDetails !== undefined) investigation.investigationDetails = dto.investigationDetails;
+    if (dto.safetyCategory !== undefined) {
+      investigation.safetyCategory = dto.safetyCategory ? String(dto.safetyCategory).trim() : undefined;
+    }
+    if (dto.subcategory !== undefined) {
+      investigation.subcategory = dto.subcategory ? String(dto.subcategory).trim() : undefined;
+    }
     if (dto.fishboneData !== undefined) investigation.fishboneData = dto.fishboneData;
     if (dto.problemStatement !== undefined) investigation.problemStatement = dto.problemStatement;
     if (dto.fiveWhysData !== undefined) investigation.fiveWhysData = dto.fiveWhysData;

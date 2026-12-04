@@ -74,6 +74,12 @@ export class Incident {
   @Column({ name: 'categories', type: 'json', nullable: true })
   categories?: string[];
 
+  @Column({ name: 'safety_category', type: 'varchar', length: 150, nullable: true })
+  safetyCategory?: string;
+
+  @Column({ name: 'subcategory', type: 'varchar', length: 255, nullable: true })
+  subcategory?: string;
+
   @Column({ name: 'actual_severity', type: 'int', nullable: true })
   actualSeverity?: number | null; // 1-5 scale (N/A / null for Near Miss)
 

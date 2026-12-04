@@ -80,6 +80,14 @@ export class CreateHeadsUpDto {
   @IsOptional()
   categories?: string[];
 
+  @IsString()
+  @IsOptional()
+  safetyCategory?: string;
+
+  @IsString()
+  @IsOptional()
+  subcategory?: string;
+
   @IsArray()
   @IsOptional()
   photos?: string[];

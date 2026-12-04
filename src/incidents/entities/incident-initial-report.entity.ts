@@ -21,6 +21,12 @@ export class IncidentInitialReport {
   @Column({ name: 'categories', type: 'json', nullable: true })
   categories?: string[];
 
+  @Column({ name: 'safety_category', type: 'varchar', length: 150, nullable: true })
+  safetyCategory?: string;
+
+  @Column({ name: 'subcategory', type: 'varchar', length: 255, nullable: true })
+  subcategory?: string;
+
   @Column({ name: 'photos', type: 'json', nullable: true })
   photos?: string[];
 
