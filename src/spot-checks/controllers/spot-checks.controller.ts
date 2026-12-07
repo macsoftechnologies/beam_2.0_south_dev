@@ -38,6 +38,15 @@ export class SpotChecksController {
   }
 
   /**
+   * List Department users for Spot Checks module (Inspector filter options)
+   * GET /spot-checks/inspectors
+   */
+  @Get('inspectors')
+  async getInspectors() {
+    return await this.scService.getSpotCheckInspectors();
+  }
+
+  /**
    * List Spot Checks with search, filters, and pagination
    * GET /spot-checks
    */
@@ -52,6 +61,7 @@ export class SpotChecksController {
     @Query('contractorId') contractorId?: string,
     @Query('userRole') userRole?: string,
     @Query('compliance') compliance?: string,
+    @Query('inspector') inspector?: string,
     @Query('dateFrom') dateFrom?: string,
     @Query('dateTo') dateTo?: string,
   ) {
@@ -66,6 +76,7 @@ export class SpotChecksController {
       contractorId: cId,
       userRole,
       compliance,
+      inspector,
       dateFrom,
       dateTo,
     });

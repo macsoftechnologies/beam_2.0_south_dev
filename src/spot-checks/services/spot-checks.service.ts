@@ -254,6 +254,93 @@ export class SpotChecksService implements OnModuleInit {
   }
 
   /**
+   * Return all users who have Department userType for the spot-checks module
+   */
+  async getSpotCheckInspectors(): Promise<{ label: string; value: string }[]> {
+    try {
+      const rows = await this.spotCheckRepo.query(
+        `SELECT e.id, e.employeeName, e.username AS empUsername, e.module_access AS moduleAccess,
+                u.id AS userId, u.username AS userUsername, u.userType AS userType
+         FROM employees e
+         LEFT JOIN users u ON (u.empId = e.id OR (e.username IS NOT NULL AND e.username != '' AND u.username = e.username))
+         ORDER BY e.employeeName ASC`,
+      );
+
+      const parseModuleAccess = (raw: any): Record<string, string | null> => {
+        if (!raw) return {};
+        if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+        const str = String(raw).trim();
+        if (!str) return {};
+        if (str.startsWith('{')) {
+          try {
+            return JSON.parse(str);
+          } catch {}
+        }
+        const map: Record<string, string | null> = {};
+        str.split(',').forEach((item) => {
+          const part = item.trim();
+          if (!part) return;
+          if (part.includes(':')) {
+            const idx = part.indexOf(':');
+            const mod = part.substring(0, idx).trim();
+            const role = part.substring(idx + 1).trim();
+            if (mod) map[mod] = role || null;
+          } else {
+            map[part] = null;
+          }
+        });
+        return map;
+      };
+
+      const seen = new Set<string>();
+      const result: { label: string; value: string }[] = [];
+
+      for (const row of rows || []) {
+        const modMap = parseModuleAccess(row.moduleAccess);
+        const scKey = Object.keys(modMap).find((k) => k.toLowerCase() === 'spot-checks');
+        if (!scKey) continue;
+
+        let effectiveRole = modMap[scKey];
+        if (!effectiveRole) {
+          const primary = String(row.userType || '').trim();
+          if (primary.includes(',')) {
+            const parts = primary.split(',').map((s) => s.trim()).filter(Boolean);
+            if (parts.includes('Subcontractor') || parts.includes('Contractor')) {
+              effectiveRole = 'Subcontractor';
+            } else if (parts.includes('Department') || parts.includes('Department1')) {
+              effectiveRole = 'Department';
+            } else if (parts.includes('Observer')) {
+              effectiveRole = 'Observer';
+            } else {
+              effectiveRole = parts[0] || '';
+            }
+          } else {
+            effectiveRole = primary;
+          }
+        }
+
+        const roleLower = String(effectiveRole || '').toLowerCase().trim();
+        if (roleLower !== 'department' && roleLower !== 'department1') {
+          continue;
+        }
+
+        const displayName = String(row.employeeName || row.empUsername || row.userUsername || '').trim();
+        if (!displayName) continue;
+        const dedupeKey = displayName.toLowerCase();
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+        result.push({ label: displayName, value: displayName });
+      }
+
+      result.sort((a, b) => a.label.localeCompare(b.label));
+      return result;
+    } catch (err: any) {
+      this.logger.warn(`Failed to load spot-check department inspectors: ${err?.message || err}`);
+      return [];
+    }
+  }
+
+  /**
    * Find spot checks with search, filtering and full pagination
    */
   async findAll(query: {
@@ -266,6 +353,7 @@ export class SpotChecksService implements OnModuleInit {
     userRole?: string;
     status?: string;
     compliance?: string;
+    inspector?: string;
     dateFrom?: string;
     dateTo?: string;
   }): Promise<{
@@ -369,6 +457,21 @@ export class SpotChecksService implements OnModuleInit {
         qb.andWhere('sc.chk3_2 = :comp', { comp: compList[0] });
       } else if (compList.length > 1) {
         qb.andWhere('sc.chk3_2 IN (:...comps)', { comps: compList });
+      }
+    }
+
+    if (query.inspector && query.inspector.trim() !== '') {
+      const inspList = query.inspector.split(',').map(s => s.trim()).filter(Boolean);
+      if (inspList.length === 1) {
+        qb.andWhere(
+          "COALESCE(NULLIF(TRIM(sc.inspector_name), ''), sc.created_by_user_name) = :insp",
+          { insp: inspList[0] },
+        );
+      } else if (inspList.length > 1) {
+        qb.andWhere(
+          "COALESCE(NULLIF(TRIM(sc.inspector_name), ''), sc.created_by_user_name) IN (:...inspList)",
+          { inspList },
+        );
       }
     }
 
