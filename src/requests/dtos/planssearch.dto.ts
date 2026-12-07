@@ -56,6 +56,22 @@ export class PlanSearchDto {
 
     @IsOptional()
     @IsString()
+    start_time_from?: string;
+
+    @IsOptional()
+    @IsString()
+    start_time_to?: string;
+
+    @IsOptional()
+    @IsString()
+    end_time_from?: string;
+
+    @IsOptional()
+    @IsString()
+    end_time_to?: string;
+
+    @IsOptional()
+    @IsString()
     area?: string;
 
     @IsOptional()
@@ -201,6 +217,22 @@ export class PlanSearchDto {
     @IsOptional()
     @IsString()
     End_Time?: string;
+
+    @IsOptional()
+    @IsString()
+    Start_Time_From?: string;
+
+    @IsOptional()
+    @IsString()
+    Start_Time_To?: string;
+
+    @IsOptional()
+    @IsString()
+    End_Time_From?: string;
+
+    @IsOptional()
+    @IsString()
+    End_Time_To?: string;
 
     @IsOptional()
     Zone_Id?: any;

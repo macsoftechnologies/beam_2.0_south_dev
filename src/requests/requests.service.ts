@@ -3007,6 +3007,34 @@ export class RequestsService implements OnModuleInit {
   }
 
   // Search/Filter Requests
+  private applyTimeRangeFilter(
+    qb: any,
+    column: string,
+    fromTime?: string,
+    toTime?: string,
+    exactTime?: string,
+    prefix: string = 'time',
+  ): void {
+    if (fromTime && toTime) {
+      qb.andWhere(`${column} BETWEEN :${prefix}From AND :${prefix}To`, {
+        [`${prefix}From`]: fromTime,
+        [`${prefix}To`]: toTime,
+      });
+    } else if (fromTime) {
+      qb.andWhere(`${column} >= :${prefix}From`, {
+        [`${prefix}From`]: fromTime,
+      });
+    } else if (toTime) {
+      qb.andWhere(`${column} <= :${prefix}To`, {
+        [`${prefix}To`]: toTime,
+      });
+    } else if (exactTime) {
+      qb.andWhere(`${column} = :${prefix}Exact`, {
+        [`${prefix}Exact`]: exactTime,
+      });
+    }
+  }
+
   async search(dto: SearchRequestDto, loggedInUserId?: number, activeUserType?: string): Promise<any> {
     const scope = await this.resolveUserScope(loggedInUserId, activeUserType);
     const subContractorId = scope.subContractorId;
@@ -3352,16 +3380,22 @@ export class RequestsService implements OnModuleInit {
             newEndTime: dto.new_end_time,
           });
         }
-        if (dto.Start_Time) {
-          qb.andWhere('requests.Start_Time = :startTime', {
-            startTime: dto.Start_Time,
-          });
-        }
-        if (dto.End_Time) {
-          qb.andWhere('requests.End_Time = :endTime', {
-            endTime: dto.End_Time,
-          });
-        }
+        this.applyTimeRangeFilter(
+          qb,
+          'requests.Start_Time',
+          dto.Start_Time_From,
+          dto.Start_Time_To,
+          dto.Start_Time,
+          'startTime',
+        );
+        this.applyTimeRangeFilter(
+          qb,
+          'requests.End_Time',
+          dto.End_Time_From,
+          dto.End_Time_To,
+          dto.End_Time,
+          'endTime',
+        );
 
         // Role filters
         if (subContractorId) {
@@ -3765,7 +3799,8 @@ export class RequestsService implements OnModuleInit {
   async plansList(searchDto: PlanSearchDto, loggedInUserId?: number, activeUserType?: string): Promise<any> {
     const allowedKeys: (keyof PlanSearchDto)[] = [
       'Date', 'Week', 'Year', 'Month', 'Site_Id', 'Building_Id', 'Sub_Contractor_Id',
-      'Room_Type', 'from_date', 'to_date', 'start_time', 'end_time', 'area',
+      'Room_Type', 'from_date', 'to_date', 'start_time', 'end_time',
+      'start_time_from', 'start_time_to', 'end_time_from', 'end_time_to', 'area',
       'permit_type', 'permit_under', 'night_shift', 'new_date', 'new_end_time',
       'hras', 'Request_status', 'Hot_work', 'working_on_electrical_system',
       'working_hazardious_substen', 'using_cranes_or_lifting',
@@ -3773,7 +3808,9 @@ export class RequestsService implements OnModuleInit {
       'work_in_atex_area', 'securing_facilities', 'excavation_works',
       'specific_gloves', 'eye_protection', 'fall_protection', 'hearing_protection',
       'respiratory_protection', 'taskSpecificPPE', 'power_on', 'pressurization',
-      'fromDate', 'toDate', 'Start_Time', 'End_Time', 'Zone_Id', 'zone', 'zoneIds', 'Room_Nos', 'Floor_Id', 'Type_Of_Activity_Id', 'PermitNo', 'Activity'
+      'fromDate', 'toDate', 'Start_Time', 'End_Time',
+      'Start_Time_From', 'Start_Time_To', 'End_Time_From', 'End_Time_To',
+      'Zone_Id', 'zone', 'zoneIds', 'Room_Nos', 'Floor_Id', 'Type_Of_Activity_Id', 'PermitNo', 'Activity'
     ];
     const filteredSearchDto: PlanSearchDto = {};
     for (const key of allowedKeys) {
@@ -3795,12 +3832,28 @@ export class RequestsService implements OnModuleInit {
     if (filteredSearchDto.End_Time && !filteredSearchDto.end_time) {
       filteredSearchDto.end_time = filteredSearchDto.End_Time;
     }
+    if (filteredSearchDto.Start_Time_From && !filteredSearchDto.start_time_from) {
+      filteredSearchDto.start_time_from = filteredSearchDto.Start_Time_From;
+    }
+    if (filteredSearchDto.Start_Time_To && !filteredSearchDto.start_time_to) {
+      filteredSearchDto.start_time_to = filteredSearchDto.Start_Time_To;
+    }
+    if (filteredSearchDto.End_Time_From && !filteredSearchDto.end_time_from) {
+      filteredSearchDto.end_time_from = filteredSearchDto.End_Time_From;
+    }
+    if (filteredSearchDto.End_Time_To && !filteredSearchDto.end_time_to) {
+      filteredSearchDto.end_time_to = filteredSearchDto.End_Time_To;
+    }
 
     // Delete alternate keys to maintain Redis key serialization consistency
     delete filteredSearchDto.fromDate;
     delete filteredSearchDto.toDate;
     delete filteredSearchDto.Start_Time;
     delete filteredSearchDto.End_Time;
+    delete filteredSearchDto.Start_Time_From;
+    delete filteredSearchDto.Start_Time_To;
+    delete filteredSearchDto.End_Time_From;
+    delete filteredSearchDto.End_Time_To;
 
     searchDto = filteredSearchDto;
 
@@ -3922,12 +3975,22 @@ export class RequestsService implements OnModuleInit {
             qb.andWhere('1 = 0');
           }
         }
-        if (searchDto.start_time) {
-          qb.andWhere('requests.Start_Time = :startTime', { startTime: searchDto.start_time });
-        }
-        if (searchDto.end_time) {
-          qb.andWhere('requests.End_Time = :endTime', { endTime: searchDto.end_time });
-        }
+        this.applyTimeRangeFilter(
+          qb,
+          'requests.Start_Time',
+          searchDto.start_time_from,
+          searchDto.start_time_to,
+          searchDto.start_time,
+          'startTime',
+        );
+        this.applyTimeRangeFilter(
+          qb,
+          'requests.End_Time',
+          searchDto.end_time_from,
+          searchDto.end_time_to,
+          searchDto.end_time,
+          'endTime',
+        );
         const planRoomSearchVal = searchDto.Room_Nos !== undefined && searchDto.Room_Nos !== null && String(searchDto.Room_Nos).trim() !== ''
           ? String(searchDto.Room_Nos)
           : (searchDto.area !== undefined && searchDto.area !== null && String(searchDto.area).trim() !== '' ? String(searchDto.area) : '');

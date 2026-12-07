@@ -114,6 +114,22 @@ export class SearchRequestDto {
   @IsOptional()
   End_Time?: string;
 
+  @IsString()
+  @IsOptional()
+  Start_Time_From?: string;
+
+  @IsString()
+  @IsOptional()
+  Start_Time_To?: string;
+
+  @IsString()
+  @IsOptional()
+  End_Time_From?: string;
+
+  @IsString()
+  @IsOptional()
+  End_Time_To?: string;
+
   // Login Type for role validation
   @IsString()
   @IsOptional()
