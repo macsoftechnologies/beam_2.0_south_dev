@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsEnum, IsNumber, IsArray } from 'class-validator';
+import { IsString, IsOptional, IsEnum, IsNumber, IsArray, IsBoolean } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { ObservationType, NatureOfFinding, ObservationRiskLevel } from '../entities/observation.entity';
 
@@ -150,4 +150,9 @@ export class UpdateObservationDto {
   @IsString()
   @IsOptional()
   editRemarks?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === 1 || value === '1')
+  saveAsDraft?: boolean;
 }

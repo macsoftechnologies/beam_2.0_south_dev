@@ -218,4 +218,18 @@ export class CreateHeadsUpDto {
   @IsBoolean()
   @IsOptional()
   skipNotification?: boolean;
+
+  @IsString()
+  @IsOptional()
+  clientOfflineId?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === 1 || value === '1')
+  saveAsDraft?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === 1 || value === '1')
+  isOfflineSync?: boolean;
 }

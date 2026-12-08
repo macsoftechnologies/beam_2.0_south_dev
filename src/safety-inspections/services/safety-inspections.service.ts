@@ -8,6 +8,7 @@ import { Observation } from '../../observations/entities/observation.entity';
 import { CreateSafetyInspectionDto } from '../dtos/create-safety-inspection.dto';
 import { UpdateSafetyInspectionDto } from '../dtos/update-safety-inspection.dto';
 import { saveBase64LocationMap } from '../../incidents/utils/location-map-storage.util';
+import { applyDraftVisibilityScope, assertDraftOwnershipAccess } from '../../common/utils/request-user.util';
 
 const STANDARD_CATEGORIES = [
   '1. Access / Exit',
@@ -45,7 +46,7 @@ export class SafetyInspectionsService implements OnModuleInit {
     private readonly actionLogRepo: Repository<SafetyInspectionActionLog>,
     @InjectRepository(Observation)
     private readonly obsRepo: Repository<Observation>,
-  ) {}
+  ) { }
 
   /**
    * Auto-creates missing safety inspections tables in MySQL upon NestJS application startup
@@ -89,7 +90,19 @@ export class SafetyInspectionsService implements OnModuleInit {
 
       try {
         await this.inspectionRepo.query(`ALTER TABLE \`safety_inspections\` ADD COLUMN \`location_map_image\` TEXT NULL;`);
-      } catch {}
+      } catch { }
+      try {
+        await this.inspectionRepo.query(`ALTER TABLE \`safety_inspections\` ADD COLUMN \`client_offline_id\` VARCHAR(100) NULL UNIQUE;`);
+      } catch { }
+      try {
+        await this.inspectionRepo.query(`ALTER TABLE \`safety_inspections\` ADD COLUMN \`synced_from_offline\` TINYINT(1) NOT NULL DEFAULT 0;`);
+      } catch { }
+      try {
+        await this.inspectionRepo.query(`ALTER TABLE \`safety_inspections\` ADD COLUMN \`synced_at\` DATETIME NULL;`);
+      } catch { }
+      try {
+        await this.inspectionRepo.query(`ALTER TABLE \`safety_inspections\` ADD COLUMN \`published_at\` DATETIME NULL;`);
+      } catch { }
 
       await this.itemRepo.query(`
         CREATE TABLE IF NOT EXISTS \`safety_inspection_items\` (
@@ -160,7 +173,12 @@ export class SafetyInspectionsService implements OnModuleInit {
     const toAutoCloseNoObs: SafetyInspection[] = [];
 
     for (const insp of inspections) {
-      if (insp.status === SafetyInspectionStatus.CLOSED || (insp.status as any) === 'COMPLETED' || insp.isCompleted) {
+      if (
+        insp.status === SafetyInspectionStatus.DRAFT ||
+        insp.status === SafetyInspectionStatus.CLOSED ||
+        (insp.status as any) === 'COMPLETED' ||
+        insp.isCompleted
+      ) {
         continue;
       }
 
@@ -488,6 +506,18 @@ export class SafetyInspectionsService implements OnModuleInit {
       throw new ForbiddenException('Contractors are not permitted to access Safety Inspection');
     }
 
+    if (dto.clientOfflineId) {
+      const existingByOffline = await this.inspectionRepo.findOne({
+        where: { clientOfflineId: dto.clientOfflineId.trim() },
+        relations: { items: true },
+      });
+      if (existingByOffline) {
+        return existingByOffline;
+      }
+    }
+
+    const isDraft = Boolean(dto.isOfflineSync || dto.saveAsDraft || String(dto.status || '').toUpperCase() === 'DRAFT');
+
     let resolvedBuildingName = dto.buildingName?.trim() || '';
     if (!resolvedBuildingName && dto.buildingId) {
       try {
@@ -562,6 +592,8 @@ export class SafetyInspectionsService implements OnModuleInit {
       score = calculated;
     }
 
+    await this.resolveOfflineObservationRefs(itemsToInsert);
+
     let totalAttachedSOs = 0;
     for (const item of itemsToInsert) {
       let rawIssues: any[] = [];
@@ -597,11 +629,17 @@ export class SafetyInspectionsService implements OnModuleInit {
       inspectionDate: dto.inspectionDate || new Date().toISOString().split('T')[0],
       performedBy,
       participants,
-      status: isClosed ? SafetyInspectionStatus.CLOSED : SafetyInspectionStatus.IN_PROGRESS,
-      isCompleted: isClosed,
+      status: isDraft
+        ? SafetyInspectionStatus.DRAFT
+        : (isClosed ? SafetyInspectionStatus.CLOSED : SafetyInspectionStatus.IN_PROGRESS),
+      isCompleted: isDraft ? false : isClosed,
       score: dto.score !== undefined ? Number(dto.score) : score,
       summaryCounts: { green: greenCount, yellow: yellowCount, red: redCount, na: naCount },
-      createdByUserId: user?.id || dto.createdByUserId,
+      clientOfflineId: dto.clientOfflineId?.trim() || undefined,
+      syncedFromOffline: Boolean(dto.isOfflineSync),
+      syncedAt: dto.isOfflineSync ? new Date() : undefined,
+      publishedAt: isDraft ? undefined : new Date(),
+      createdByUserId: user?.id ?? dto.createdByUserId,
       createdByUserName: user?.name || dto.createdByUserName || 'Safety Inspector',
       createdByRole: user?.role || dto.createdByRole || 'DEPARTMENT',
       modifiedByUserName: user?.name || dto.createdByUserName || 'Safety Inspector',
@@ -618,34 +656,120 @@ export class SafetyInspectionsService implements OnModuleInit {
     );
     savedInspection.items = await this.itemRepo.save(itemEntities);
 
-    try {
-      const actionLog = this.actionLogRepo.create({
-        inspectionId: savedInspection.id,
-        actionType: InspectionActionType.CREATED,
-        performedByUserId: user?.id || dto.createdByUserId,
-        performedByUserName: user?.name || dto.createdByUserName || 'Safety Inspector',
-        performedByUserRole: user?.role || dto.createdByRole || 'DEPARTMENT',
-        remarks: dto.remarks || 'Safety inspection record created',
-      });
-      await this.actionLogRepo.save(actionLog);
-
-      if (isClosed) {
-        const closedLog = this.actionLogRepo.create({
+    if (isDraft) {
+      try {
+        const actorName = user?.name || dto.createdByUserName || 'Safety Inspector';
+        const draftLog = this.actionLogRepo.create({
           inspectionId: savedInspection.id,
-          actionType: InspectionActionType.CLOSED,
-          performedByUserId: user?.id || dto.createdByUserId,
-          performedByUserName: user?.name || dto.createdByUserName || 'Safety Inspector',
+          actionType: dto.isOfflineSync ? InspectionActionType.OFFLINE_DRAFT_SYNCED : InspectionActionType.DRAFT_SAVED,
+          performedByUserId: user?.id ?? dto.createdByUserId,
+          performedByUserName: actorName,
           performedByUserRole: user?.role || dto.createdByRole || 'DEPARTMENT',
-          remarks: 'Inspection closed upon creation (no observations required)',
+          remarks: dto.isOfflineSync
+            ? `Added by ${actorName} when network was unavailable (offline LocalDB) and synced to database in DRAFT status.`
+            : `Saved by ${actorName} in DRAFT status.`,
         });
-        await this.actionLogRepo.save(closedLog);
+        await this.actionLogRepo.save(draftLog);
+      } catch (logErr: any) {
+        this.logger.warn(`Failed to log draft sync for inspection ${savedInspection.id}: ${logErr?.message}`);
       }
-    } catch (logErr: any) {
-      this.logger.warn(`Failed to log creation for inspection ${savedInspection.id}: ${logErr?.message}`);
     }
 
-    this.logger.log(`Created Safety Inspection ${savedInspection.inspectionNumber} (ID: ${savedInspection.id})`);
+    if (!isDraft) {
+      try {
+        const actionLog = this.actionLogRepo.create({
+          inspectionId: savedInspection.id,
+          actionType: InspectionActionType.CREATED,
+          performedByUserId: user?.id ?? dto.createdByUserId,
+          performedByUserName: user?.name || dto.createdByUserName || 'Safety Inspector',
+          performedByUserRole: user?.role || dto.createdByRole || 'DEPARTMENT',
+          remarks: dto.remarks || 'Safety inspection record created',
+        });
+        await this.actionLogRepo.save(actionLog);
+
+        if (isClosed) {
+          const closedLog = this.actionLogRepo.create({
+            inspectionId: savedInspection.id,
+            actionType: InspectionActionType.CLOSED,
+            performedByUserId: user?.id ?? dto.createdByUserId,
+            performedByUserName: user?.name || dto.createdByUserName || 'Safety Inspector',
+            performedByUserRole: user?.role || dto.createdByRole || 'DEPARTMENT',
+            remarks: 'Inspection closed upon creation (no observations required)',
+          });
+          await this.actionLogRepo.save(closedLog);
+        }
+      } catch (logErr: any) {
+        this.logger.warn(`Failed to log creation for inspection ${savedInspection.id}: ${logErr?.message}`);
+      }
+    }
+
+    this.logger.log(`Created Safety Inspection ${savedInspection.inspectionNumber} (ID: ${savedInspection.id}, status: ${savedInspection.status})`);
     return savedInspection;
+  }
+
+  /**
+   * Publish a DRAFT Safety Inspection to its normal active status (CLOSED if no SOs attached, else IN_PROGRESS)
+   */
+  async publishDraft(id: number, requestUserId?: number): Promise<SafetyInspection> {
+    const inspection = await this.findOne(id);
+    assertDraftOwnershipAccess(inspection.status, inspection.createdByUserId, requestUserId, 'publish');
+
+    if (inspection.status !== SafetyInspectionStatus.DRAFT) {
+      throw new BadRequestException(`Safety Inspection ${inspection.inspectionNumber} is already published (${inspection.status}).`);
+    }
+
+    let totalAttachedSOs = 0;
+    for (const item of inspection.items || []) {
+      const rawIssues = this.parseJsonField<any[]>(item.issues, []);
+      if (Array.isArray(rawIssues)) {
+        totalAttachedSOs += rawIssues.filter((iss: any) => iss && (iss.observationId || iss.observationNumber || iss.id)).length;
+      }
+    }
+    const isClosed = totalAttachedSOs === 0;
+    inspection.status = isClosed ? SafetyInspectionStatus.CLOSED : SafetyInspectionStatus.IN_PROGRESS;
+    inspection.isCompleted = isClosed;
+    inspection.publishedAt = new Date();
+
+    const saved = await this.inspectionRepo.save(inspection);
+
+    try {
+      await this.actionLogRepo.save(
+        this.actionLogRepo.create({
+          inspectionId: saved.id,
+          actionType: InspectionActionType.DRAFT_PUBLISHED,
+          performedByUserId: saved.createdByUserId,
+          performedByUserName: saved.createdByUserName || 'Safety Inspector',
+          performedByUserRole: saved.createdByRole || 'DEPARTMENT',
+          remarks: `Published from DRAFT status to ${saved.status} by ${saved.createdByUserName || 'Safety Inspector'}.`,
+        }),
+      );
+      await this.actionLogRepo.save(
+        this.actionLogRepo.create({
+          inspectionId: saved.id,
+          actionType: InspectionActionType.CREATED,
+          performedByUserId: saved.createdByUserId,
+          performedByUserName: saved.createdByUserName || 'Safety Inspector',
+          performedByUserRole: saved.createdByRole || 'DEPARTMENT',
+          remarks: 'Safety inspection published from draft',
+        }),
+      );
+      if (isClosed) {
+        await this.actionLogRepo.save(
+          this.actionLogRepo.create({
+            inspectionId: saved.id,
+            actionType: InspectionActionType.CLOSED,
+            performedByUserId: saved.createdByUserId,
+            performedByUserName: saved.createdByUserName || 'Safety Inspector',
+            performedByUserRole: saved.createdByRole || 'DEPARTMENT',
+            remarks: 'Inspection closed upon publishing (no observations required)',
+          }),
+        );
+      }
+    } catch (logErr: any) {
+      this.logger.warn(`Failed to log publish for inspection ${saved.id}: ${logErr?.message}`);
+    }
+
+    return await this.findOne(saved.id);
   }
 
   /**
@@ -662,6 +786,7 @@ export class SafetyInspectionsService implements OnModuleInit {
     contractor?: string;
     dateFrom?: string;
     dateTo?: string;
+    userId?: number;
   }) {
     const page = Math.max(1, query.page || 1);
     const limit = Math.max(1, Math.min(100, query.limit || 10));
@@ -694,6 +819,8 @@ export class SafetyInspectionsService implements OnModuleInit {
         'si.updatedTime',
       ])
       .orderBy('si.createdTime', 'DESC');
+
+    applyDraftVisibilityScope(qb, 'si', 'status', 'createdByUserId', query.userId);
 
     if (query.status && query.status.trim() !== '') {
       const sList = query.status.split(',').map((s: string) => s.trim().toUpperCase()).filter(Boolean);
@@ -829,7 +956,86 @@ export class SafetyInspectionsService implements OnModuleInit {
   /**
    * Get single inspection details by ID or inspectionNumber
    */
-  async findOne(idOrNumber: string | number): Promise<SafetyInspection> {
+  /**
+   * Resolve any OFFLINE-<hex6> / clientOfflineId observation references on checklist item issues
+   * against synced observations in MySQL. Returns items whose issues array was updated.
+   */
+  private async resolveOfflineObservationRefs(items: Partial<SafetyInspectionItem>[]): Promise<SafetyInspectionItem[]> {
+    const changed: SafetyInspectionItem[] = [];
+    if (!Array.isArray(items) || items.length === 0) return changed;
+
+    for (const item of items) {
+      let rawIssues: any[] = [];
+      if (Array.isArray(item.issues)) {
+        rawIssues = item.issues;
+      } else if (typeof item.issues === 'string') {
+        try {
+          const parsed = JSON.parse(item.issues);
+          rawIssues = Array.isArray(parsed) ? parsed : [];
+        } catch {
+          rawIssues = [];
+        }
+      }
+      if (rawIssues.length === 0) continue;
+
+      let itemModified = false;
+      const updatedIssues = await Promise.all(
+        rawIssues.map(async (iss: any) => {
+          if (!iss || typeof iss !== 'object') return iss;
+          const ref = String(iss.observationNumber || iss.id || '').trim();
+          const offMatch = ref.match(/^OFFLINE-([A-F0-9]{6})$/i);
+          const clientOfflineId = typeof iss.clientOfflineId === 'string' ? iss.clientOfflineId.trim() : '';
+          if (!clientOfflineId && !offMatch) return iss;
+          if (iss.observationId && !offMatch) return iss;
+
+          try {
+            let rows: any[] = [];
+            if (clientOfflineId) {
+              rows = await this.inspectionRepo.query(
+                `SELECT id, observation_number AS observationNumber FROM observations WHERE client_offline_id = ? LIMIT 1`,
+                [clientOfflineId],
+              );
+            }
+            if ((!rows || rows.length === 0) && offMatch) {
+              rows = await this.inspectionRepo.query(
+                `SELECT id, observation_number AS observationNumber FROM observations WHERE UPPER(RIGHT(client_offline_id, 6)) = ? ORDER BY id DESC LIMIT 1`,
+                [offMatch[1].toUpperCase()],
+              );
+            }
+            if (rows && rows[0]) {
+              const realId = Number(rows[0].id);
+              const realNum = rows[0].observationNumber || `SO-${realId}`;
+              const updatedText =
+                ref && typeof iss.text === 'string' && iss.text.startsWith(`${ref}:`)
+                  ? `${realNum}:${iss.text.slice(ref.length + 1)}`
+                  : iss.text;
+              itemModified = true;
+              return {
+                ...iss,
+                id: realNum,
+                observationNumber: realNum,
+                observationId: realId,
+                text: updatedText,
+              };
+            }
+          } catch (err) {
+            this.logger.warn(`Could not resolve offline observation ref ${ref}: ${err.message}`);
+          }
+          return iss;
+        }),
+      );
+
+      if (itemModified) {
+        item.issues = updatedIssues;
+        if ((item as SafetyInspectionItem).id) {
+          changed.push(item as SafetyInspectionItem);
+        }
+      }
+    }
+    return changed;
+  }
+
+  async findOne(idOrNumber: string | number, requestUserId?: number, enforceDraftAccess: boolean = false): Promise<SafetyInspection> {
     const isNum = !isNaN(Number(idOrNumber));
     let inspection: SafetyInspection | null = null;
 
@@ -851,8 +1057,20 @@ export class SafetyInspectionsService implements OnModuleInit {
       throw new NotFoundException(`Safety Inspection "${idOrNumber}" not found`);
     }
 
+    if (enforceDraftAccess) {
+      assertDraftOwnershipAccess(inspection.status, inspection.createdByUserId, requestUserId, 'view');
+    }
+
     if (inspection.items) {
       inspection.items.sort((a, b) => a.itemIndex - b.itemIndex);
+      const changedItems = await this.resolveOfflineObservationRefs(inspection.items);
+      if (changedItems.length > 0) {
+        try {
+          await this.itemRepo.save(changedItems);
+        } catch (err) {
+          this.logger.warn(`Failed to persist resolved offline observation refs for inspection ${inspection.id}: ${err.message}`);
+        }
+      }
     }
 
     await this.syncInspectionStatusWithObservations([inspection]);
@@ -1066,7 +1284,7 @@ export class SafetyInspectionsService implements OnModuleInit {
               hasOpenSO = false;
             }
           }
-        } catch {}
+        } catch { }
 
         if (hasOpenSO) {
           inspection.status = SafetyInspectionStatus.IN_PROGRESS;
@@ -1122,8 +1340,8 @@ export class SafetyInspectionsService implements OnModuleInit {
             actionType === InspectionActionType.REOPENED
               ? 'Safety inspection reopened'
               : actionType === InspectionActionType.CLOSED
-              ? 'Safety inspection marked as closed'
-              : 'Safety inspection details updated'
+                ? 'Safety inspection marked as closed'
+                : 'Safety inspection details updated'
           ),
         });
         await this.actionLogRepo.save(log);
@@ -1139,16 +1357,19 @@ export class SafetyInspectionsService implements OnModuleInit {
    * Delete a safety inspection (Strictly Admin / Superadmin only!)
    */
   async deleteInspection(id: number, requestingUserId?: number, requestingUserRole?: string) {
-    const roleUpper = (requestingUserRole || '').toUpperCase();
-    const isAdmin = roleUpper.includes('ADMIN') || roleUpper.includes('SUPERADMIN');
-
-    if (!isAdmin) {
-      throw new ForbiddenException('Access denied: Only Admins and Superadmins have permission to delete safety inspection records.');
-    }
-
     const inspection = await this.inspectionRepo.findOne({ where: { id } });
     if (!inspection) {
       throw new NotFoundException(`Safety Inspection with ID ${id} not found`);
+    }
+
+    const roleUpper = (requestingUserRole || '').toUpperCase();
+    const isAdmin = roleUpper.includes('ADMIN') || roleUpper.includes('SUPERADMIN');
+    const isOwnDraft =
+      inspection.status === SafetyInspectionStatus.DRAFT &&
+      Boolean(requestingUserId && inspection.createdByUserId && Number(inspection.createdByUserId) === Number(requestingUserId));
+
+    if (!isAdmin && !isOwnDraft) {
+      throw new ForbiddenException('Access denied: Only Admins/Superadmins (or the owner of a Draft) have permission to delete safety inspection records.');
     }
 
     // Delete items first
@@ -1169,7 +1390,10 @@ export class SafetyInspectionsService implements OnModuleInit {
    * Aggregated Dashboard Statistics
    */
   async getStats() {
-    const totalInspections = await this.inspectionRepo.count();
+    const totalInspections = await this.inspectionRepo
+      .createQueryBuilder('si')
+      .where('si.status != :draftStatus', { draftStatus: SafetyInspectionStatus.DRAFT })
+      .getCount();
 
     const now = new Date();
     const startOfWeek = new Date(now);
@@ -1180,19 +1404,19 @@ export class SafetyInspectionsService implements OnModuleInit {
 
     const thisWeekCount = await this.inspectionRepo
       .createQueryBuilder('si')
-      .where('si.createdTime >= :startOfWeek', { startOfWeek })
+      .where('si.status != :draftStatus AND si.createdTime >= :startOfWeek', { draftStatus: SafetyInspectionStatus.DRAFT, startOfWeek })
       .getCount();
 
     const thisMonthCount = await this.inspectionRepo
       .createQueryBuilder('si')
-      .where('si.createdTime >= :startOfMonth', { startOfMonth })
+      .where('si.status != :draftStatus AND si.createdTime >= :startOfMonth', { draftStatus: SafetyInspectionStatus.DRAFT, startOfMonth })
       .getCount();
 
     const lastWeekStart = new Date(startOfWeek);
     lastWeekStart.setDate(lastWeekStart.getDate() - 7);
     const lastWeekCount = await this.inspectionRepo
       .createQueryBuilder('si')
-      .where('si.createdTime >= :lastWeekStart AND si.createdTime < :startOfWeek', { lastWeekStart, startOfWeek })
+      .where('si.status != :draftStatus AND si.createdTime >= :lastWeekStart AND si.createdTime < :startOfWeek', { draftStatus: SafetyInspectionStatus.DRAFT, lastWeekStart, startOfWeek })
       .getCount();
 
     // Average Score & Compliance
@@ -1222,7 +1446,7 @@ export class SafetyInspectionsService implements OnModuleInit {
 
       const count = await this.inspectionRepo
         .createQueryBuilder('si')
-        .where('si.createdTime >= :wStart AND si.createdTime < :wEnd', { wStart, wEnd })
+        .where('si.status != :draftStatus AND si.createdTime >= :wStart AND si.createdTime < :wEnd', { draftStatus: SafetyInspectionStatus.DRAFT, wStart, wEnd })
         .getCount();
 
       weeklyTrend.push({
@@ -1231,31 +1455,32 @@ export class SafetyInspectionsService implements OnModuleInit {
       });
     }
 
-    // Recent 5 inspections (exclude heavy items/locationMapImage/selectedZones for fast dashboard load)
-    const recentInspections = await this.inspectionRepo.find({
-      select: {
-        id: true,
-        inspectionNumber: true,
-        buildingId: true,
-        buildingName: true,
-        floorLevel: true,
-        specificLocation: true,
-        selectedRooms: true,
-        inspectionDate: true,
-        performedBy: true,
-        status: true,
-        isCompleted: true,
-        score: true,
-        summaryCounts: true,
-        createdByUserName: true,
-        modifiedByUserName: true,
-        createdTime: true,
-        updatedTime: true,
-      },
-      order: { createdTime: 'DESC' },
-      take: 5,
-      loadEagerRelations: false,
-    });
+    // Recent 5 inspections (exclude drafts + heavy items/locationMapImage/selectedZones for fast dashboard load)
+    const recentInspections = await this.inspectionRepo
+      .createQueryBuilder('si')
+      .select([
+        'si.id',
+        'si.inspectionNumber',
+        'si.buildingId',
+        'si.buildingName',
+        'si.floorLevel',
+        'si.specificLocation',
+        'si.selectedRooms',
+        'si.inspectionDate',
+        'si.performedBy',
+        'si.status',
+        'si.isCompleted',
+        'si.score',
+        'si.summaryCounts',
+        'si.createdByUserName',
+        'si.modifiedByUserName',
+        'si.createdTime',
+        'si.updatedTime',
+      ])
+      .where('si.status != :draftStatus', { draftStatus: SafetyInspectionStatus.DRAFT })
+      .orderBy('si.createdTime', 'DESC')
+      .take(5)
+      .getMany();
 
     return {
       totalInspections,

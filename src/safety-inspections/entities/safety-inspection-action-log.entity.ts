@@ -5,6 +5,9 @@ export enum InspectionActionType {
   REOPENED = 'REOPENED',
   UPDATED = 'UPDATED',
   CLOSED = 'CLOSED',
+  OFFLINE_DRAFT_SYNCED = 'OFFLINE_DRAFT_SYNCED',
+  DRAFT_SAVED = 'DRAFT_SAVED',
+  DRAFT_PUBLISHED = 'DRAFT_PUBLISHED',
 }
 
 @Entity('safety_inspection_action_logs')

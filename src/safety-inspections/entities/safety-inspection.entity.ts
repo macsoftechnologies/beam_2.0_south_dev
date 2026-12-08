@@ -84,6 +84,18 @@ export class SafetyInspection {
   @Column({ name: 'modified_by_user_name', type: 'varchar', length: 255, nullable: true })
   modifiedByUserName?: string;
 
+  @Column({ name: 'client_offline_id', type: 'varchar', length: 100, nullable: true, unique: true })
+  clientOfflineId?: string;
+
+  @Column({ name: 'synced_from_offline', type: 'boolean', default: false })
+  syncedFromOffline?: boolean;
+
+  @Column({ name: 'synced_at', type: 'datetime', nullable: true })
+  syncedAt?: Date;
+
+  @Column({ name: 'published_at', type: 'datetime', nullable: true })
+  publishedAt?: Date;
+
   @CreateDateColumn({ name: 'created_time' })
   createdTime: Date;
 

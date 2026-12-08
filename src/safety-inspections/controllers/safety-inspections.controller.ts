@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, Res, UseInterceptors, UploadedFiles, BadRequestException, NotFoundException, ForbiddenException, HttpStatus, OnModuleInit } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, Res, Req, UseInterceptors, UploadedFiles, BadRequestException, NotFoundException, ForbiddenException, HttpStatus, OnModuleInit } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import 'multer';
@@ -10,6 +10,7 @@ import { CreateSafetyInspectionDto } from '../dtos/create-safety-inspection.dto'
 import { UpdateSafetyInspectionDto } from '../dtos/update-safety-inspection.dto';
 import { safetyInspectionMulterConfig } from '../config/multer.config';
 import { buildReadOnlyUrl } from '../../common/utils/readonly-url.util';
+import { resolveRequestUserId } from '../../common/utils/request-user.util';
 
 function findFileOnDisk(filename: string): string | null {
   if (!filename) return null;
@@ -158,12 +159,23 @@ export class SafetyInspectionsController implements OnModuleInit {
    * POST /safety-inspections
    */
   @Post()
-  async create(@Body() dto: CreateSafetyInspectionDto, @Query('userRole') userRole?: string) {
+  async create(@Body() dto: CreateSafetyInspectionDto, @Req() req: any, @Query('userRole') userRole?: string) {
     const roleStr = String(userRole || dto.createdByRole || '').toUpperCase();
     if (roleStr.includes('CONTRACTOR') || roleStr.includes('SUBCONTRACTOR')) {
       throw new ForbiddenException('Contractors are not permitted to access Safety Inspection');
     }
-    return await this.siService.create(dto);
+    const reqUserId = resolveRequestUserId(req, dto.createdByUserId);
+    return await this.siService.create(dto, reqUserId !== undefined ? { id: reqUserId, role: userRole || dto.createdByRole } : undefined);
+  }
+
+  /**
+   * Publish a DRAFT Safety Inspection to its original status (CLOSED or IN_PROGRESS)
+   * POST /safety-inspections/:id/publish
+   */
+  @Post(':id/publish')
+  async publishDraft(@Param('id') id: string, @Req() req: any, @Query('userId') userId?: string) {
+    const reqUserId = resolveRequestUserId(req, userId);
+    return await this.siService.publishDraft(parseInt(id, 10), reqUserId);
   }
 
   /**
@@ -184,6 +196,8 @@ export class SafetyInspectionsController implements OnModuleInit {
    */
   @Get()
   async findAll(
+    @Req() req: any,
+    @Query('userId') userId?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('status') status?: string,
@@ -199,6 +213,7 @@ export class SafetyInspectionsController implements OnModuleInit {
     if (userRole && (userRole.toUpperCase().includes('CONTRACTOR') || userRole.toUpperCase().includes('SUBCONTRACTOR'))) {
       throw new ForbiddenException('Contractors are not permitted to access Safety Inspection');
     }
+    const reqUserId = resolveRequestUserId(req, userId);
     const res: any = await this.siService.findAll({
       page: page ? parseInt(page, 10) : 1,
       limit: limit ? parseInt(limit, 10) : 10,
@@ -210,6 +225,7 @@ export class SafetyInspectionsController implements OnModuleInit {
       contractor,
       dateFrom,
       dateTo,
+      userId: reqUserId,
     });
     if (Array.isArray(res?.inspections)) {
       res.inspections.forEach((si: any) => {
@@ -253,7 +269,7 @@ export class SafetyInspectionsController implements OnModuleInit {
    * GET /safety-inspections/:id
    */
   @Get(':id')
-  async findOne(@Param('id') id: string, @Res() res: Response) {
+  async findOne(@Param('id') id: string, @Req() req: any, @Res() res: Response, @Query('userId') userId?: string) {
     if (/\.(jpg|jpeg|png|gif|bmp|webp|svg)$/i.test(id)) {
       const filePath = findFileOnDisk(id);
       if (filePath) {
@@ -261,7 +277,8 @@ export class SafetyInspectionsController implements OnModuleInit {
       }
       return res.status(HttpStatus.NOT_FOUND).send('Photo not found on disk');
     }
-    const inspection: any = await this.siService.findOne(id);
+    const reqUserId = resolveRequestUserId(req, userId);
+    const inspection: any = await this.siService.findOne(id, reqUserId, true);
     if (inspection?.id) {
       inspection.readOnlyUrl = buildReadOnlyUrl('safety-inspection', inspection.id);
     }
@@ -284,12 +301,13 @@ export class SafetyInspectionsController implements OnModuleInit {
   @Delete(':id')
   async delete(
     @Param('id') id: string,
+    @Req() req: any,
     @Query('userId') userId?: string,
     @Query('userRole') userRole?: string,
   ) {
     return await this.siService.deleteInspection(
       parseInt(id, 10),
-      userId ? parseInt(userId, 10) : undefined,
+      resolveRequestUserId(req, userId),
       userRole,
     );
   }

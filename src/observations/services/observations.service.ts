@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, OnModuleInit, Logger, Inject, forwardRef } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Logger, Inject, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Like, Brackets } from 'typeorm';
 import { Observation, ObservationType, NatureOfFinding, ObservationRiskLevel, ObservationStatus } from '../entities/observation.entity';
@@ -11,6 +11,7 @@ import { NotificationsService } from '../../notifications/notifications.service'
 import { saveBase64Signature } from '../../incidents/utils/signature-storage.util';
 import { saveBase64LocationMap } from '../../incidents/utils/location-map-storage.util';
 import { SafetyInspectionsService } from '../../safety-inspections/services/safety-inspections.service';
+import { applyDraftVisibilityScope, assertDraftOwnershipAccess } from '../../common/utils/request-user.util';
 
 @Injectable()
 export class ObservationsService implements OnModuleInit {
@@ -26,7 +27,7 @@ export class ObservationsService implements OnModuleInit {
     @Inject(forwardRef(() => SafetyInspectionsService))
     private readonly safetyInspectionsService: SafetyInspectionsService,
     private readonly notificationsService: NotificationsService,
-  ) {}
+  ) { }
 
   /**
    * Auto-creates missing observation tables in MySQL upon NestJS startup
@@ -56,7 +57,11 @@ export class ObservationsService implements OnModuleInit {
           \`assigned_contractor_name\` VARCHAR(255) NULL,
           \`sub_contractor\` VARCHAR(255) NULL,
           \`photos\` JSON NULL,
-          \`status\` ENUM('OPEN', 'ASSIGNED', 'ACCEPTED', 'REJECTED', 'RESOLVED', 'CLOSED', 'ESCALATED') NOT NULL DEFAULT 'OPEN',
+          \`status\` ENUM('DRAFT', 'OPEN', 'ASSIGNED', 'ACCEPTED', 'REJECTED', 'RESOLVED', 'CLOSED', 'ESCALATED') NOT NULL DEFAULT 'OPEN',
+          \`client_offline_id\` VARCHAR(100) NULL UNIQUE,
+          \`synced_from_offline\` TINYINT(1) NOT NULL DEFAULT 0,
+          \`synced_at\` DATETIME NULL,
+          \`published_at\` DATETIME NULL,
           \`created_by_user_id\` INT NULL,
           \`created_by_user_name\` VARCHAR(255) NULL,
           \`created_by_contractor_id\` INT NULL,
@@ -75,37 +80,50 @@ export class ObservationsService implements OnModuleInit {
 
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`observation_date\` DATE NULL;`);
-      } catch {}
+      } catch { }
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`observation_time\` VARCHAR(50) NULL;`);
-      } catch {}
+      } catch { }
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`immediate_action_taken\` TEXT NULL;`);
-      } catch {}
+      } catch { }
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`subcategory\` VARCHAR(255) NULL;`);
-      } catch {}
+      } catch { }
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`deadline\` DATE NULL;`);
-      } catch {}
+      } catch { }
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`location_map_image\` TEXT NULL;`);
-      } catch {}
+      } catch { }
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`sub_contractor\` VARCHAR(255) NULL;`);
-      } catch {}
+      } catch { }
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`created_by_email\` VARCHAR(255) NULL;`);
-      } catch {}
+      } catch { }
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`created_by_phone\` VARCHAR(100) NULL;`);
-      } catch {}
+        await this.obsRepo.query(`ALTER TABLE \`observations\` MODIFY COLUMN \`status\` ENUM('DRAFT', 'OPEN', 'ASSIGNED', 'ACCEPTED', 'REJECTED', 'RESOLVED', 'CLOSED', 'ESCALATED') NOT NULL DEFAULT 'OPEN';`);
+      } catch { }
+      try {
+        await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`client_offline_id\` VARCHAR(100) NULL UNIQUE;`);
+      } catch { }
+      try {
+        await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`synced_from_offline\` TINYINT(1) NOT NULL DEFAULT 0;`);
+      } catch { }
+      try {
+        await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`synced_at\` DATETIME NULL;`);
+      } catch { }
+      try {
+        await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`published_at\` DATETIME NULL;`);
+      } catch { }
 
       await this.logRepo.query(`
         CREATE TABLE IF NOT EXISTS \`observation_action_logs\` (
           \`id\` INT AUTO_INCREMENT PRIMARY KEY,
           \`observation_id\` INT NOT NULL,
-          \`action_type\` ENUM('CREATED', 'ASSIGNED', 'CONTRACTOR_ACCEPTED', 'CONTRACTOR_REJECTED', 'REASSIGNED', 'RESOLVED', 'CLOSED', 'ESCALATED', 'EDITED') NOT NULL,
+          \`action_type\` ENUM('CREATED', 'ASSIGNED', 'CONTRACTOR_ACCEPTED', 'CONTRACTOR_REJECTED', 'REASSIGNED', 'RESOLVED', 'CLOSED', 'ESCALATED', 'EDITED', 'OFFLINE_DRAFT_SYNCED', 'DRAFT_SAVED', 'DRAFT_PUBLISHED') NOT NULL,
           \`performed_by_user_id\` INT NULL,
           \`performed_by_user_name\` VARCHAR(255) NOT NULL,
           \`performed_by_user_role\` VARCHAR(100) NOT NULL,
@@ -117,10 +135,11 @@ export class ObservationsService implements OnModuleInit {
           CONSTRAINT \`fk_obs_log\` FOREIGN KEY (\`observation_id\`) REFERENCES \`observations\` (\`id\`) ON DELETE CASCADE
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
       `);
-
       try {
-        await this.logRepo.query(`ALTER TABLE \`observation_action_logs\` MODIFY COLUMN \`action_type\` ENUM('CREATED', 'ASSIGNED', 'CONTRACTOR_ACCEPTED', 'CONTRACTOR_REJECTED', 'REASSIGNED', 'RESOLVED', 'CLOSED', 'ESCALATED', 'EDITED') NOT NULL;`);
-      } catch {}
+        await this.logRepo.query(
+          `ALTER TABLE \`observation_action_logs\` MODIFY COLUMN \`action_type\` ENUM('CREATED', 'ASSIGNED', 'CONTRACTOR_ACCEPTED', 'CONTRACTOR_REJECTED', 'REASSIGNED', 'RESOLVED', 'CLOSED', 'ESCALATED', 'EDITED', 'OFFLINE_DRAFT_SYNCED', 'DRAFT_SAVED', 'DRAFT_PUBLISHED') NOT NULL;`,
+        );
+      } catch { }
 
       this.logger.log('✅ Safety Observations tables auto-initialization check completed successfully.');
     } catch (err) {
@@ -208,7 +227,16 @@ export class ObservationsService implements OnModuleInit {
   /**
    * Create a new Safety Observation
    */
-  async createObservation(dto: CreateObservationDto): Promise<{ observation: Observation; history: ObservationActionLog[] }> {
+  async createObservation(dto: CreateObservationDto): Promise<{ observation: Observation; history: ObservationActionLog[]; deduplicated?: boolean }> {
+    // Idempotency guard for offline LocalDB sync retries
+    if (dto.clientOfflineId) {
+      const existingByOffline = await this.obsRepo.findOne({ where: { clientOfflineId: dto.clientOfflineId.trim() } });
+      if (existingByOffline) {
+        const existingHistory = await this.logRepo.find({ where: { observationId: existingByOffline.id }, order: { id: 'ASC' } });
+        return { observation: existingByOffline, history: existingHistory, deduplicated: true };
+      }
+    }
+
     let resolvedBuildingName = dto.buildingName?.trim() || '';
     if (!resolvedBuildingName && dto.buildingId) {
       try {
@@ -222,14 +250,16 @@ export class ObservationsService implements OnModuleInit {
     }
     const observationNumber = await this.generateObservationNumber(resolvedBuildingName);
     const obsType = dto.observationType || ObservationType.NEEDS_ATTENTION;
+    const isDraft = Boolean(dto.isOfflineSync || dto.saveAsDraft);
 
-    // Positive observations are auto-closed immediately
-    let initialStatus = ObservationStatus.OPEN;
+    // Positive observations are auto-closed immediately when published
+    let activeInitialStatus = ObservationStatus.OPEN;
     if (obsType === ObservationType.POSITIVE) {
-      initialStatus = ObservationStatus.CLOSED;
+      activeInitialStatus = ObservationStatus.CLOSED;
     } else if (dto.assignedContractorId || dto.assignedContractorName) {
-      initialStatus = ObservationStatus.ASSIGNED;
+      activeInitialStatus = ObservationStatus.ASSIGNED;
     }
+    const initialStatus = isDraft ? ObservationStatus.DRAFT : activeInitialStatus;
 
     let resolvedAssignedContractorName = dto.assignedContractorName?.trim() || '';
     if (!resolvedAssignedContractorName && dto.assignedContractorId) {
@@ -272,9 +302,13 @@ export class ObservationsService implements OnModuleInit {
       subContractor: dto.subContractor,
       photos: dto.photos || [],
       status: initialStatus,
-      closedBy: obsType === ObservationType.POSITIVE ? (dto.createdByUserName || 'Safety Officer') : undefined,
-      closedTime: obsType === ObservationType.POSITIVE ? new Date() : undefined,
-      closureComments: obsType === ObservationType.POSITIVE ? 'Observation verified, documented, and closed in accordance with applicable project HSE requirements.' : undefined,
+      clientOfflineId: dto.clientOfflineId?.trim() || undefined,
+      syncedFromOffline: Boolean(dto.isOfflineSync),
+      syncedAt: dto.isOfflineSync ? new Date() : undefined,
+      publishedAt: isDraft ? undefined : new Date(),
+      closedBy: !isDraft && obsType === ObservationType.POSITIVE ? (dto.createdByUserName || 'Safety Officer') : undefined,
+      closedTime: !isDraft && obsType === ObservationType.POSITIVE ? new Date() : undefined,
+      closureComments: !isDraft && obsType === ObservationType.POSITIVE ? 'Observation verified, documented, and closed in accordance with applicable project HSE requirements.' : undefined,
       createdByUserId: dto.createdByUserId,
       createdByUserName: dto.createdByUserName || 'Safety Officer',
       createdByEmail: dto.createdByEmail?.trim() || resolvedCreatorContact.email || undefined,
@@ -285,58 +319,165 @@ export class ObservationsService implements OnModuleInit {
 
     const savedObservation = await this.obsRepo.save(observation);
 
-    // Write CREATED action log
-    const createLog = this.logRepo.create({
-      observationId: savedObservation.id,
-      actionType: ObservationActionType.CREATED,
-      performedByUserId: dto.createdByUserId,
-      performedByUserName: dto.createdByUserName || 'Safety Officer',
-      performedByUserRole: dto.createdByRole || 'DEPARTMENT',
-      newContractor: resolvedAssignedContractorName || dto.assignedContractorName,
-      remarks: dto.description,
-      photos: dto.photos,
-    });
-
-    await this.logRepo.save(createLog);
-
-    // If assigned upon creation, write ASSIGNED log
-    if (resolvedAssignedContractorName || dto.assignedContractorId) {
-      const assignLog = this.logRepo.create({
+    // Offline / explicit Draft records remain private without notifications, while logging draft creation / sync
+    if (isDraft) {
+      const actorName = dto.createdByUserName || 'Safety Officer';
+      const draftLog = this.logRepo.create({
         observationId: savedObservation.id,
-        actionType: ObservationActionType.ASSIGNED,
+        actionType: dto.isOfflineSync ? ObservationActionType.OFFLINE_DRAFT_SYNCED : ObservationActionType.DRAFT_SAVED,
         performedByUserId: dto.createdByUserId,
-        performedByUserName: dto.createdByUserName || 'Safety Officer',
+        performedByUserName: actorName,
         performedByUserRole: dto.createdByRole || 'DEPARTMENT',
-        newContractor: resolvedAssignedContractorName || String(dto.assignedContractorId),
-        remarks: `Assigned to contractor ${resolvedAssignedContractorName || dto.assignedContractorId} upon observation creation.`,
+        remarks: dto.isOfflineSync
+          ? `Added by ${actorName} when network was unavailable (offline LocalDB) and synced to database in DRAFT status.`
+          : `Saved by ${actorName} in DRAFT status.`,
+        photos: dto.photos,
       });
-      await this.logRepo.save(assignLog);
-
-      // Trigger notification (only notifies contractor users of assigned company when created by Department/Admin; skips when created by Contractor)
-      this.notificationsService.triggerObservationNotification(
-        savedObservation,
-        'CREATED',
-        dto.createdByUserId,
-        dto.createdByUserName,
-        dto.createdByRole,
-      ).catch((err) => this.logger.error('Observation notification error on create:', err));
+      await this.logRepo.save(draftLog);
     }
 
-    // If positive observation, write CLOSED action log with creator user details
-    if (obsType === ObservationType.POSITIVE) {
-      const closeLog = this.logRepo.create({
+    if (!isDraft) {
+      const createLog = this.logRepo.create({
         observationId: savedObservation.id,
-        actionType: ObservationActionType.CLOSED,
+        actionType: ObservationActionType.CREATED,
         performedByUserId: dto.createdByUserId,
         performedByUserName: dto.createdByUserName || 'Safety Officer',
         performedByUserRole: dto.createdByRole || 'DEPARTMENT',
-        remarks: 'Observation verified, documented, and closed in accordance with applicable project HSE requirements.',
+        newContractor: resolvedAssignedContractorName || dto.assignedContractorName,
+        remarks: dto.description,
+        photos: dto.photos,
       });
-      await this.logRepo.save(closeLog);
+
+      await this.logRepo.save(createLog);
+
+      if (resolvedAssignedContractorName || dto.assignedContractorId) {
+        const assignLog = this.logRepo.create({
+          observationId: savedObservation.id,
+          actionType: ObservationActionType.ASSIGNED,
+          performedByUserId: dto.createdByUserId,
+          performedByUserName: dto.createdByUserName || 'Safety Officer',
+          performedByUserRole: dto.createdByRole || 'DEPARTMENT',
+          newContractor: resolvedAssignedContractorName || String(dto.assignedContractorId),
+          remarks: `Assigned to contractor ${resolvedAssignedContractorName || dto.assignedContractorId} upon observation creation.`,
+        });
+        await this.logRepo.save(assignLog);
+
+        this.notificationsService.triggerObservationNotification(
+          savedObservation,
+          'CREATED',
+          dto.createdByUserId,
+          dto.createdByUserName,
+          dto.createdByRole,
+        ).catch((err) => this.logger.error('Observation notification error on create:', err));
+      }
+
+      if (obsType === ObservationType.POSITIVE) {
+        const closeLog = this.logRepo.create({
+          observationId: savedObservation.id,
+          actionType: ObservationActionType.CLOSED,
+          performedByUserId: dto.createdByUserId,
+          performedByUserName: dto.createdByUserName || 'Safety Officer',
+          performedByUserRole: dto.createdByRole || 'DEPARTMENT',
+          remarks: 'Observation verified, documented, and closed in accordance with applicable project HSE requirements.',
+        });
+        await this.logRepo.save(closeLog);
+      }
     }
 
     const history = await this.logRepo.find({ where: { observationId: savedObservation.id }, order: { id: 'ASC' } });
     return { observation: savedObservation, history };
+  }
+
+  /**
+   * Publish a DRAFT Safety Observation to its original active status (OPEN, ASSIGNED, or CLOSED for positive)
+   */
+  async publishDraft(id: number, requestUserId?: number): Promise<{ observation: Observation; history: ObservationActionLog[] }> {
+    const observation = await this.obsRepo.findOne({ where: { id } });
+    if (!observation) {
+      throw new NotFoundException(`Observation with ID ${id} not found`);
+    }
+    assertDraftOwnershipAccess(observation.status, observation.createdByUserId, requestUserId, 'publish');
+
+    if (observation.status !== ObservationStatus.DRAFT) {
+      throw new BadRequestException(`Observation ${observation.observationNumber} is already published (${observation.status}).`);
+    }
+
+    const obsType = observation.observationType || ObservationType.NEEDS_ATTENTION;
+    let targetStatus = ObservationStatus.OPEN;
+    if (obsType === ObservationType.POSITIVE) {
+      targetStatus = ObservationStatus.CLOSED;
+      observation.closedBy = observation.createdByUserName || 'Safety Officer';
+      observation.closedTime = new Date();
+      observation.closureComments = 'Observation verified, documented, and closed in accordance with applicable project HSE requirements.';
+    } else if (observation.assignedContractorId || observation.assignedContractorName) {
+      targetStatus = ObservationStatus.ASSIGNED;
+    }
+
+    observation.status = targetStatus;
+    observation.publishedAt = new Date();
+    const saved = await this.obsRepo.save(observation);
+
+    await this.logRepo.save(
+      this.logRepo.create({
+        observationId: saved.id,
+        actionType: ObservationActionType.DRAFT_PUBLISHED,
+        performedByUserId: saved.createdByUserId,
+        performedByUserName: saved.createdByUserName || 'Safety Officer',
+        performedByUserRole: saved.createdByRole || 'DEPARTMENT',
+        remarks: `Published from DRAFT status to ${targetStatus} by ${saved.createdByUserName || 'Safety Officer'}.`,
+      }),
+    );
+
+    await this.logRepo.save(
+      this.logRepo.create({
+        observationId: saved.id,
+        actionType: ObservationActionType.CREATED,
+        performedByUserId: saved.createdByUserId,
+        performedByUserName: saved.createdByUserName || 'Safety Officer',
+        performedByUserRole: saved.createdByRole || 'DEPARTMENT',
+        newContractor: saved.assignedContractorName,
+        remarks: saved.description,
+        photos: saved.photos,
+      }),
+    );
+
+    if (saved.assignedContractorName || saved.assignedContractorId) {
+      await this.logRepo.save(
+        this.logRepo.create({
+          observationId: saved.id,
+          actionType: ObservationActionType.ASSIGNED,
+          performedByUserId: saved.createdByUserId,
+          performedByUserName: saved.createdByUserName || 'Safety Officer',
+          performedByUserRole: saved.createdByRole || 'DEPARTMENT',
+          newContractor: saved.assignedContractorName || String(saved.assignedContractorId),
+          remarks: `Assigned to contractor ${saved.assignedContractorName || saved.assignedContractorId} upon publishing draft.`,
+        }),
+      );
+
+      this.notificationsService.triggerObservationNotification(
+        saved,
+        'CREATED',
+        saved.createdByUserId,
+        saved.createdByUserName,
+        saved.createdByRole,
+      ).catch((err) => this.logger.error('Observation notification error on publishDraft:', err));
+    }
+
+    if (obsType === ObservationType.POSITIVE) {
+      await this.logRepo.save(
+        this.logRepo.create({
+          observationId: saved.id,
+          actionType: ObservationActionType.CLOSED,
+          performedByUserId: saved.createdByUserId,
+          performedByUserName: saved.createdByUserName || 'Safety Officer',
+          performedByUserRole: saved.createdByRole || 'DEPARTMENT',
+          remarks: 'Observation verified, documented, and closed in accordance with applicable project HSE requirements.',
+        }),
+      );
+    }
+
+    const history = await this.logRepo.find({ where: { observationId: saved.id }, order: { id: 'ASC' } });
+    return { observation: saved, history };
   }
 
   /**
@@ -459,7 +600,7 @@ export class ObservationsService implements OnModuleInit {
             isAssigned = true;
           }
         }
-      } catch {}
+      } catch { }
       if (!isAssigned) {
         throw new BadRequestException(
           `Only the currently assigned contractor (${obs.assignedContractorName || 'assigned contractor'}) can accept or reject this observation.`,
@@ -787,7 +928,7 @@ export class ObservationsService implements OnModuleInit {
   /**
    * Get single observation with full audit history timeline by ID or observation reference number
    */
-  async findOne(idOrNumber: string | number): Promise<{ observation: Observation; history: ObservationActionLog[] }> {
+  async findOne(idOrNumber: string | number, requestUserId?: number, enforceDraftAccess: boolean = false): Promise<{ observation: Observation; history: ObservationActionLog[] }> {
     let observation: Observation | null = null;
     const numId = typeof idOrNumber === 'number' ? idOrNumber : (isNaN(Number(idOrNumber)) ? null : Number(idOrNumber));
 
@@ -817,6 +958,9 @@ export class ObservationsService implements OnModuleInit {
       if (!observation.createdByPhone && resolvedContact.phone) {
         observation.createdByPhone = resolvedContact.phone;
       }
+      if (enforceDraftAccess) {
+        assertDraftOwnershipAccess(observation.status, observation.createdByUserId, requestUserId, 'view');
+      }
     }
 
     const history = await this.logRepo.find({
@@ -845,6 +989,7 @@ export class ObservationsService implements OnModuleInit {
     limit?: number;
   }) {
     const qb = this.obsRepo.createQueryBuilder('obs');
+    applyDraftVisibilityScope(qb, 'obs', 'status', 'createdByUserId', query.userId);
 
     // Role-Based Access Control (RBAC) Scoping for Contractors
     const isContractorScope =
@@ -1148,6 +1293,7 @@ export class ObservationsService implements OnModuleInit {
    */
   async getDashboardStats(filters: { building?: string; contractor?: string; contractorId?: number; userId?: number; userRole?: string; range?: string }) {
     const qb = this.obsRepo.createQueryBuilder('obs');
+    qb.andWhere('obs.status != :draftStatus', { draftStatus: ObservationStatus.DRAFT });
 
     const isContractorScope =
       filters.userRole === 'CONTRACTOR' ||

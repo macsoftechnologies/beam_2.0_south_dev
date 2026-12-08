@@ -128,4 +128,16 @@ export class CreateSafetyInspectionDto {
 
   @IsOptional()
   checklistItems?: any;
+
+  @IsOptional()
+  @IsString()
+  clientOfflineId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  saveAsDraft?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isOfflineSync?: boolean;
 }

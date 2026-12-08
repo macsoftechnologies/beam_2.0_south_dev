@@ -1,10 +1,11 @@
-import { Injectable, NotFoundException, ForbiddenException, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, NotFoundException, ForbiddenException, BadRequestException, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Like, Brackets } from 'typeorm';
 import { SpotCheck, SpotCheckStatus } from '../entities/spot-check.entity';
 import { CreateSpotCheckDto } from '../dtos/create-spot-check.dto';
 import { UpdateSpotCheckDto } from '../dtos/update-spot-check.dto';
 import { saveBase64LocationMap } from '../../incidents/utils/location-map-storage.util';
+import { applyDraftVisibilityScope, assertDraftOwnershipAccess } from '../../common/utils/request-user.util';
 
 @Injectable()
 export class SpotChecksService implements OnModuleInit {
@@ -92,6 +93,21 @@ export class SpotChecksService implements OnModuleInit {
       try {
         await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` ADD COLUMN \`foreman_sub_contractor\` VARCHAR(255) NULL;`);
       } catch {}
+      try {
+        await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` ADD COLUMN \`client_offline_id\` VARCHAR(100) NULL UNIQUE;`);
+      } catch {}
+      try {
+        await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` ADD COLUMN \`synced_from_offline\` TINYINT(1) NOT NULL DEFAULT 0;`);
+      } catch {}
+      try {
+        await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` ADD COLUMN \`synced_at\` DATETIME NULL;`);
+      } catch {}
+      try {
+        await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` ADD COLUMN \`audit_logs\` JSON NULL;`);
+      } catch {}
+      try {
+        await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` ADD COLUMN \`published_at\` DATETIME NULL;`);
+      } catch {}
 
       this.logger.log('✅ Spot Checks table auto-initialization check completed successfully.');
     } catch (err: any) {
@@ -163,6 +179,15 @@ export class SpotChecksService implements OnModuleInit {
       throw new ForbiddenException('Contractors cannot create spot checks');
     }
 
+    if (dto.clientOfflineId) {
+      const existingByOffline = await this.spotCheckRepo.findOne({ where: { clientOfflineId: dto.clientOfflineId.trim() } });
+      if (existingByOffline) {
+        return existingByOffline;
+      }
+    }
+
+    const isDraft = Boolean(dto.isOfflineSync || dto.saveAsDraft || String(dto.status || '').toUpperCase() === 'DRAFT');
+
     let resolvedBuildingName = (dto.buildingName || '').trim();
     if (!resolvedBuildingName && dto.buildingId) {
       try {
@@ -227,7 +252,10 @@ export class SpotChecksService implements OnModuleInit {
 
       chk3_2: this.sanitizeString(dto.chk3_2),
       safetyIssueCreated: this.sanitizeString(dto.safetyIssueCreated),
-      safetyIssueRef: this.sanitizeString(dto.safetyIssueRef),
+      safetyIssueRef: await this.resolveOfflineSafetyIssueRef(
+        this.sanitizeString(dto.safetyIssueRef),
+        this.sanitizeString(dto.safetyIssueClientOfflineId),
+      ),
       findings: this.sanitizeString(dto.findings),
       correctiveActions,
 
@@ -242,10 +270,33 @@ export class SpotChecksService implements OnModuleInit {
       inspectorDate: this.sanitizeDate(dto.inspectorDate) || new Date().toISOString().split('T')[0],
       inspectorSignature: this.sanitizeString(dto.inspectorSignature),
 
-      status: SpotCheckStatus.COMPLETED,
-      createdByUserId: user?.id || (dto.createdByUserId ? Number(dto.createdByUserId) : undefined),
+      status: isDraft ? SpotCheckStatus.DRAFT : SpotCheckStatus.COMPLETED,
+      clientOfflineId: dto.clientOfflineId?.trim() || undefined,
+      syncedFromOffline: Boolean(dto.isOfflineSync),
+      syncedAt: dto.isOfflineSync ? new Date() : undefined,
+      publishedAt: isDraft ? undefined : new Date(),
+      createdByUserId: (user?.id !== undefined && user?.id !== null)
+        ? Number(user.id)
+        : ((dto.createdByUserId !== undefined && dto.createdByUserId !== null) ? Number(dto.createdByUserId) : undefined),
       createdByUserName: user?.name || dto.createdByUserName || 'Superadmin',
       createdByRole: user?.role || dto.createdByRole || 'Admin',
+      auditLogs: [
+        {
+          actionType: dto.isOfflineSync ? 'OFFLINE_DRAFT_SYNCED' : (isDraft ? 'DRAFT_SAVED' : 'CREATED'),
+          status: isDraft ? SpotCheckStatus.DRAFT : SpotCheckStatus.COMPLETED,
+          performedByUserId: (user?.id !== undefined && user?.id !== null)
+            ? Number(user.id)
+            : ((dto.createdByUserId !== undefined && dto.createdByUserId !== null) ? Number(dto.createdByUserId) : undefined),
+          performedByUserName: user?.name || dto.createdByUserName || 'Superadmin',
+          performedByUserRole: user?.role || dto.createdByRole || 'Admin',
+          remarks: dto.isOfflineSync
+            ? `Added by ${user?.name || dto.createdByUserName || 'User'} when network was unavailable (offline LocalDB) and synced to database in DRAFT status.`
+            : (isDraft
+              ? `Saved by ${user?.name || dto.createdByUserName || 'User'} in DRAFT status.`
+              : 'Spot Check record created.'),
+          timestamp: new Date().toISOString(),
+        },
+      ],
     });
 
     const saved = await this.spotCheckRepo.save(spotCheck);
@@ -350,6 +401,7 @@ export class SpotChecksService implements OnModuleInit {
     building?: string;
     contractor?: string;
     contractorId?: number;
+    userId?: number;
     userRole?: string;
     status?: string;
     compliance?: string;
@@ -368,6 +420,7 @@ export class SpotChecksService implements OnModuleInit {
     const skip = (page - 1) * limit;
 
     const qb = this.spotCheckRepo.createQueryBuilder('sc');
+    applyDraftVisibilityScope(qb, 'sc', 'status', 'createdByUserId', query.userId);
 
     // Contractor resolution & scoping
     let resolvedContractor = query.contractor ? query.contractor.trim() : '';
@@ -558,12 +611,78 @@ export class SpotChecksService implements OnModuleInit {
   /**
    * Find a single spot check by ID
    */
-  async findOne(id: number): Promise<SpotCheck> {
+  private async resolveOfflineSafetyIssueRef(ref?: string, clientOfflineId?: string): Promise<string | undefined> {
+    if (!ref && !clientOfflineId) return ref;
+    const trimmedRef = (ref || '').trim();
+    const offMatch = trimmedRef.match(/^OFFLINE-([A-F0-9]{6})$/i);
+    if (!clientOfflineId && !offMatch) return ref;
+
+    try {
+      let rows: any[] = [];
+      if (clientOfflineId) {
+        rows = await this.spotCheckRepo.query(
+          `SELECT id, observation_number AS observationNumber FROM observations WHERE client_offline_id = ? LIMIT 1`,
+          [clientOfflineId],
+        );
+      }
+      if ((!rows || rows.length === 0) && offMatch) {
+        rows = await this.spotCheckRepo.query(
+          `SELECT id, observation_number AS observationNumber FROM observations WHERE UPPER(RIGHT(client_offline_id, 6)) = ? ORDER BY id DESC LIMIT 1`,
+          [offMatch[1].toUpperCase()],
+        );
+      }
+      if (rows && rows[0]) {
+        return rows[0].observationNumber || `SO-${rows[0].id}`;
+      }
+    } catch (err) {
+      this.logger.warn(`Could not resolve offline safetyIssueRef ${trimmedRef}: ${err.message}`);
+    }
+    return ref;
+  }
+
+  async findOne(id: number, requestUserId?: number, enforceDraftAccess: boolean = false): Promise<SpotCheck> {
     const check = await this.spotCheckRepo.findOne({ where: { id } });
     if (!check) {
       throw new NotFoundException(`Spot Check with ID #${id} was not found.`);
     }
+    if (enforceDraftAccess) {
+      assertDraftOwnershipAccess(check.status, check.createdByUserId, requestUserId, 'view');
+    }
+    if (check.safetyIssueRef && /^OFFLINE-[A-F0-9]{6}$/i.test(check.safetyIssueRef.trim())) {
+      const resolvedRef = await this.resolveOfflineSafetyIssueRef(check.safetyIssueRef);
+      if (resolvedRef && resolvedRef !== check.safetyIssueRef) {
+        check.safetyIssueRef = resolvedRef;
+        await this.spotCheckRepo.update(check.id, { safetyIssueRef: resolvedRef }).catch(() => {});
+      }
+    }
     return check;
+  }
+
+  /**
+   * Publish a DRAFT Spot Check to its original COMPLETED status
+   */
+  async publishDraft(id: number, requestUserId?: number): Promise<SpotCheck> {
+    const existing = await this.findOne(id);
+    assertDraftOwnershipAccess(existing.status, existing.createdByUserId, requestUserId, 'publish');
+    if (existing.status !== SpotCheckStatus.DRAFT) {
+      throw new BadRequestException(`Spot Check ${existing.spotCheckRef} is already published (${existing.status}).`);
+    }
+    existing.status = SpotCheckStatus.COMPLETED;
+    existing.publishedAt = new Date();
+    const existingLogs = this.parseJsonField<any[]>(existing.auditLogs, []);
+    existing.auditLogs = [
+      ...(Array.isArray(existingLogs) ? existingLogs : []),
+      {
+        actionType: 'DRAFT_PUBLISHED',
+        status: SpotCheckStatus.COMPLETED,
+        performedByUserId: existing.createdByUserId,
+        performedByUserName: existing.createdByUserName || 'Superadmin',
+        performedByUserRole: existing.createdByRole || 'Admin',
+        remarks: `Published from DRAFT status to COMPLETED by ${existing.createdByUserName || 'Superadmin'}.`,
+        timestamp: existing.publishedAt.toISOString(),
+      },
+    ];
+    return await this.spotCheckRepo.save(existing);
   }
 
   /**
@@ -671,6 +790,7 @@ export class SpotChecksService implements OnModuleInit {
     }
 
     const baseQb = this.spotCheckRepo.createQueryBuilder('sc');
+    baseQb.andWhere('sc.status != :draftStatus', { draftStatus: SpotCheckStatus.DRAFT });
     if (resolvedContractor) {
       baseQb.andWhere('sc.company_involved LIKE :cName', { cName: `%${resolvedContractor}%` });
     }

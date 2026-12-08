@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, OnModuleInit, Logger, Inject, forwardRef } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, ForbiddenException, OnModuleInit, Logger, Inject, forwardRef } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository, Like, In, Brackets } from 'typeorm';
 import { Incident, IncidentStage, InvestigationLevel } from '../entities/incident.entity';
@@ -14,6 +14,7 @@ import { CreateActionItemDto, UpdateActionItemDto } from '../dtos/action-item.dt
 import { saveBase64Signature, saveBase64IncidentPhoto } from '../utils/signature-storage.util';
 import { saveBase64LocationMap } from '../utils/location-map-storage.util';
 import { NotificationsService } from '../../notifications/notifications.service';
+import { applyDraftVisibilityScope, assertDraftOwnershipAccess } from '../../common/utils/request-user.util';
 
 @Injectable()
 export class IncidentsService implements OnModuleInit {
@@ -32,7 +33,7 @@ export class IncidentsService implements OnModuleInit {
     private readonly actionItemRepo: Repository<IncidentActionItem>,
     @Inject(forwardRef(() => NotificationsService))
     private readonly notificationsService: NotificationsService,
-  ) {}
+  ) { }
 
   /**
    * Parses YYYY-MM-DD and HH:mm(:ss) as Europe/Copenhagen local time regardless of host timezone.
@@ -98,7 +99,7 @@ export class IncidentsService implements OnModuleInit {
           \`specific_location\` TEXT NULL,
           \`contractors_involved\` TEXT NULL,
           \`sub_contractor\` VARCHAR(255) NULL,
-          \`stage\` ENUM('HEADS_UP', 'INITIAL_REPORT', 'INVESTIGATION', 'CLOSED') NOT NULL DEFAULT 'HEADS_UP',
+          \`stage\` ENUM('DRAFT', 'HEADS_UP', 'INITIAL_REPORT', 'INVESTIGATION', 'CLOSED') NOT NULL DEFAULT 'HEADS_UP',
           \`categories\` JSON NULL,
           \`actual_severity\` INT NULL,
           \`potential_severity\` INT NULL,
@@ -258,6 +259,11 @@ export class IncidentsService implements OnModuleInit {
         `ALTER TABLE \`incident_headsup\` ADD COLUMN \`no_further_investigation\` TINYINT(1) NOT NULL DEFAULT 0`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`no_further_investigation\` TINYINT(1) NOT NULL DEFAULT 0`,
         `ALTER TABLE \`incident_headsup\` ADD COLUMN \`categories\` JSON NULL`,
+        `ALTER TABLE \`incidents\` MODIFY COLUMN \`stage\` ENUM('DRAFT', 'HEADS_UP', 'INITIAL_REPORT', 'INVESTIGATION', 'CLOSED') NOT NULL DEFAULT 'HEADS_UP'`,
+        `ALTER TABLE \`incidents\` ADD COLUMN \`client_offline_id\` VARCHAR(100) NULL UNIQUE`,
+        `ALTER TABLE \`incidents\` ADD COLUMN \`synced_from_offline\` TINYINT(1) NOT NULL DEFAULT 0`,
+        `ALTER TABLE \`incidents\` ADD COLUMN \`synced_at\` DATETIME NULL`,
+        `ALTER TABLE \`incidents\` ADD COLUMN \`published_at\` DATETIME NULL`,
         `ALTER TABLE \`incident_headsup\` ADD COLUMN \`photos\` JSON NULL`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`categories\` JSON NULL`,
         `ALTER TABLE \`incident_initial_reports\` ADD COLUMN \`easy_code\` VARCHAR(100) NULL`,
@@ -294,7 +300,7 @@ export class IncidentsService implements OnModuleInit {
           SET h.categories = i.categories
           WHERE h.categories IS NULL AND i.categories IS NOT NULL AND (r.id IS NULL OR r.submitted_by IS NULL)
         `);
-      } catch (e) {}
+      } catch (e) { }
 
       try {
         await this.initialReportRepo.query(`
@@ -303,7 +309,7 @@ export class IncidentsService implements OnModuleInit {
           SET r.categories = i.categories
           WHERE r.categories IS NULL AND i.categories IS NOT NULL AND r.submitted_by IS NOT NULL
         `);
-      } catch (e) {}
+      } catch (e) { }
 
       // Clean up existing database signatures by stripping 'uploads/signatures/', '/uploads/signatures/', 'uploads/', '/uploads/'
       const cleanupSignatureQueries = [
@@ -461,14 +467,14 @@ export class IncidentsService implements OnModuleInit {
     const resolvedActual = isNearMiss
       ? null
       : (actualSeverity !== undefined && actualSeverity !== null && !Number.isNaN(Number(actualSeverity))
-          ? Number(actualSeverity)
-          : null);
+        ? Number(actualSeverity)
+        : null);
 
     const resolvedPotential = isFatality || resolvedActual === 5
       ? null
       : (potentialSeverity !== undefined && potentialSeverity !== null && !Number.isNaN(Number(potentialSeverity))
-          ? Number(potentialSeverity)
-          : null);
+        ? Number(potentialSeverity)
+        : null);
 
     return { actualSeverity: resolvedActual, potentialSeverity: resolvedPotential };
   }
@@ -490,7 +496,20 @@ export class IncidentsService implements OnModuleInit {
   /**
    * Stage 1: Submit Heads-Up Notification (within 1 hour)
    */
-  async submitHeadsUp(dto: CreateHeadsUpDto): Promise<{ incident: Incident; headsUp: IncidentHeadsUp }> {
+  async submitHeadsUp(dto: CreateHeadsUpDto): Promise<{ incident: Incident; headsUp: IncidentHeadsUp; deduplicated?: boolean }> {
+    // Idempotency guard for offline LocalDB sync retries
+    if (dto.clientOfflineId) {
+      const existingByOffline = await this.incidentRepo.findOne({ where: { clientOfflineId: dto.clientOfflineId.trim() } });
+      if (existingByOffline) {
+        const existingHeadsUp = await this.headsUpRepo.findOne({ where: { incidentId: existingByOffline.id } });
+        return {
+          incident: existingByOffline,
+          headsUp: existingHeadsUp || this.headsUpRepo.create({ incidentId: existingByOffline.id }),
+          deduplicated: true,
+        };
+      }
+    }
+
     let resolvedBuildingName = dto.buildingName?.trim() || '';
     if (!resolvedBuildingName && dto.buildingId) {
       try {
@@ -503,6 +522,7 @@ export class IncidentsService implements OnModuleInit {
       }
     }
     const caseNumber = await this.generateCaseNumber(resolvedBuildingName);
+    const isDraft = Boolean(dto.isOfflineSync || dto.saveAsDraft);
 
     // Parse timestamp as Europe/Copenhagen local time
     const incidentDateTimeStr = `${dto.incidentDate}T${dto.incidentTime}:00`;
@@ -542,13 +562,17 @@ export class IncidentsService implements OnModuleInit {
       gatekeeperInformed: dto.gatekeeperInformed || false,
       gatekeeperName: dto.gatekeeperName,
       noFurtherInvestigation: dto.noFurtherInvestigation || false,
-      stage: IncidentStage.HEADS_UP,
+      stage: isDraft ? IncidentStage.DRAFT : IncidentStage.HEADS_UP,
       slaHeadsUpDue,
       slaInitialDue,
       slaInvestigationDue,
-      reporterId: dto.submittedById ? Number(dto.submittedById) : undefined,
+      reporterId: dto.submittedById !== undefined && dto.submittedById !== null && !isNaN(Number(dto.submittedById)) ? Number(dto.submittedById) : undefined,
       reporterEmail: dto.submittedByEmail?.trim() || (await this.resolveUserContact(dto.submittedById, dto.submittedBy)).email || undefined,
       reporterPhone: dto.submittedByPhone?.trim() || (await this.resolveUserContact(dto.submittedById, dto.submittedBy)).phone || undefined,
+      clientOfflineId: dto.clientOfflineId?.trim() || undefined,
+      syncedFromOffline: Boolean(dto.isOfflineSync),
+      syncedAt: dto.isOfflineSync ? new Date() : undefined,
+      publishedAt: isDraft ? undefined : new Date(),
     });
 
     if (dto.locationMapImage) {
@@ -575,12 +599,26 @@ export class IncidentsService implements OnModuleInit {
       spillSystemEntered: dto.spillSystemEntered,
       immediateActions: dto.immediateActions,
       submittedBy: dto.submittedBy,
-      submittedById: dto.submittedById ? Number(dto.submittedById) : undefined,
+      submittedById: dto.submittedById !== undefined && dto.submittedById !== null && !isNaN(Number(dto.submittedById)) ? Number(dto.submittedById) : undefined,
       submittedByEmail: incident.reporterEmail || undefined,
       submittedByPhone: incident.reporterPhone || undefined,
       lateSubmissionReason: dto.lateSubmissionReason || undefined,
       signature: dto.signature ? saveBase64Signature(dto.signature, `sig_headsup_${savedIncident.id}`) : undefined,
       noFurtherInvestigation: dto.noFurtherInvestigation || false,
+      editHistory: isDraft
+        ? [
+          {
+            action: dto.isOfflineSync ? 'OFFLINE_DRAFT_SYNCED' : 'DRAFT_SAVED',
+            status: 'DRAFT',
+            editedBy: dto.submittedBy || 'User',
+            editorRole: 'Reporter',
+            timestamp: new Date().toISOString(),
+            reason: dto.isOfflineSync
+              ? `Added by ${dto.submittedBy || 'User'} when network was unavailable (offline LocalDB) and synced to database in DRAFT status.`
+              : `Saved by ${dto.submittedBy || 'User'} in DRAFT status.`,
+          },
+        ]
+        : undefined,
     });
 
     const savedHeadsUp = await this.headsUpRepo.save(headsUp);
@@ -610,36 +648,97 @@ export class IncidentsService implements OnModuleInit {
       await this.actionItemRepo.save(actionEntities);
     }
 
-    // Check if Heads-Up submission exceeded the 1-hour deadline
-    const now = new Date();
-    const isHuLate = (now.getTime() > slaHeadsUpDue.getTime()) || Boolean(dto.lateSubmissionReason);
-    if (isHuLate && dto.lateSubmissionReason) {
-      this.notificationsService.triggerIncidentLateSubmissionNotification({
-        incident: savedIncident,
-        stepName: 'Heads-Up Notification (1hr)',
-        deadlineDate: slaHeadsUpDue,
-        submissionDate: now,
-        lateReason: dto.lateSubmissionReason,
-        submitterName: dto.submittedBy || 'Incident Reporter',
-        submitterEmail: dto.submittedByEmail || savedIncident.reporterEmail,
-        submitterUserId: dto.submittedById ? Number(dto.submittedById) : undefined,
-      }).catch(err => this.logger.error('[IncidentsService] Failed to trigger Heads-Up late notification:', err));
-    }
+    // Defer late-submission & Group 1 notifications until the Draft is published to HEADS_UP
+    if (!isDraft) {
+      const now = new Date();
+      const isHuLate = (now.getTime() > slaHeadsUpDue.getTime()) || Boolean(dto.lateSubmissionReason);
+      if (isHuLate && dto.lateSubmissionReason) {
+        this.notificationsService.triggerIncidentLateSubmissionNotification({
+          incident: savedIncident,
+          stepName: 'Heads-Up Notification (1hr)',
+          deadlineDate: slaHeadsUpDue,
+          submissionDate: now,
+          lateReason: dto.lateSubmissionReason,
+          submitterName: dto.submittedBy || 'Incident Reporter',
+          submitterEmail: dto.submittedByEmail || savedIncident.reporterEmail,
+          submitterUserId: dto.submittedById ? Number(dto.submittedById) : undefined,
+        }).catch(err => this.logger.error('[IncidentsService] Failed to trigger Heads-Up late notification:', err));
+      }
 
-    // Trigger incident submission notification to Notification Group 1 (unless skipped e.g. when escalated from Observation)
-    if (!dto.skipNotification && !dto.origin?.startsWith('SO-') && !dto.origin?.startsWith('OBS-')) {
-      this.notificationsService.triggerIncidentSubmissionNotification(
-        savedIncident,
-        'Heads-Up Notification',
-        dto.contractorsInvolved || savedIncident.contractorsInvolved,
-        undefined,
-        'GROUP_1',
-        false,
-        dto.lateSubmissionReason,
-      ).catch(err => this.logger.error('[IncidentsService] Failed to trigger Heads-Up submission notification:', err));
+      // Trigger incident submission notification to Notification Group 1 (unless skipped e.g. when escalated from Observation)
+      if (!dto.skipNotification && !dto.origin?.startsWith('SO-') && !dto.origin?.startsWith('OBS-')) {
+        this.notificationsService.triggerIncidentSubmissionNotification(
+          savedIncident,
+          'Heads-Up Notification',
+          dto.contractorsInvolved || savedIncident.contractorsInvolved,
+          undefined,
+          'GROUP_1',
+          false,
+          dto.lateSubmissionReason,
+        ).catch(err => this.logger.error('[IncidentsService] Failed to trigger Heads-Up submission notification:', err));
+      }
     }
 
     return { incident: savedIncident, headsUp: savedHeadsUp };
+  }
+
+  /**
+   * Publish a DRAFT Incident Heads-Up to active HEADS_UP stage and dispatch notifications
+   */
+  async publishHeadsUpDraft(incidentId: number, requestUserId?: number): Promise<{ incident: Incident; headsUp: IncidentHeadsUp | null }> {
+    const incident = await this.incidentRepo.findOne({ where: { id: incidentId } });
+    if (!incident) {
+      throw new NotFoundException(`Incident with ID ${incidentId} not found`);
+    }
+    const headsUp = await this.headsUpRepo.findOne({ where: { incidentId } });
+    const ownerId = incident.reporterId ?? headsUp?.submittedById;
+    assertDraftOwnershipAccess(incident.stage, ownerId, requestUserId, 'publish');
+
+    if (incident.stage !== IncidentStage.DRAFT) {
+      throw new BadRequestException(`Incident ${incident.caseNumber} is already published (${incident.stage}).`);
+    }
+
+    const now = new Date();
+    incident.stage = IncidentStage.HEADS_UP;
+    incident.publishedAt = now;
+    if (!incident.slaHeadsUpDue) {
+      const baseTime = incident.incidentTimestamp ? new Date(incident.incidentTimestamp).getTime() : now.getTime();
+      incident.slaHeadsUpDue = new Date(baseTime + 1 * 60 * 60 * 1000);
+      incident.slaInitialDue = new Date(baseTime + 24 * 60 * 60 * 1000);
+      incident.slaInvestigationDue = new Date(baseTime + 7 * 24 * 60 * 60 * 1000);
+    }
+
+    const savedIncident = await this.incidentRepo.save(incident);
+
+    if (headsUp) {
+      const existingHistory = Array.isArray(headsUp.editHistory) ? headsUp.editHistory : [];
+      headsUp.editHistory = [
+        ...existingHistory,
+        {
+          action: 'DRAFT_PUBLISHED',
+          status: 'HEADS_UP',
+          editedBy: headsUp.submittedBy || 'User',
+          editorRole: 'Reporter',
+          timestamp: now.toISOString(),
+          reason: `Published from DRAFT status to HEADS_UP by ${headsUp.submittedBy || 'User'}.`,
+        },
+      ];
+      await this.headsUpRepo.save(headsUp);
+    }
+
+    if (!savedIncident.origin?.startsWith('SO-') && !savedIncident.origin?.startsWith('OBS-')) {
+      this.notificationsService.triggerIncidentSubmissionNotification(
+        savedIncident,
+        'Heads-Up Notification',
+        savedIncident.contractorsInvolved,
+        undefined,
+        'GROUP_1',
+        false,
+        headsUp?.lateSubmissionReason,
+      ).catch(err => this.logger.error('[IncidentsService] Failed to trigger Heads-Up notification on publish:', err));
+    }
+
+    return { incident: savedIncident, headsUp };
   }
 
   /**
@@ -1477,8 +1576,8 @@ export class IncidentsService implements OnModuleInit {
     const stageLabel = dto.stage === 'HEADS_UP'
       ? 'Heads-Up Notification'
       : dto.stage === 'INITIAL_REPORT'
-      ? 'Initial Incident Report'
-      : 'Incident Investigation Report';
+        ? 'Initial Incident Report'
+        : 'Incident Investigation Report';
 
     this.notificationsService.triggerIncidentApprovalNotification(
       savedIncident,
@@ -1921,13 +2020,16 @@ export class IncidentsService implements OnModuleInit {
   /**
    * Get single incident with all details
    */
-  async getIncidentDetails(id: number) {
+  async getIncidentDetails(id: number, requestUserId?: number, enforceDraftAccess: boolean = false) {
     const incident = await this.incidentRepo.findOne({ where: { id } });
     if (!incident) {
       throw new NotFoundException(`Incident with ID ${id} not found`);
     }
 
     const headsUp = await this.headsUpRepo.findOne({ where: { incidentId: id } });
+    if (enforceDraftAccess) {
+      assertDraftOwnershipAccess(incident.stage, incident.reporterId ?? headsUp?.submittedById, requestUserId, 'view');
+    }
     const initialReport = await this.initialReportRepo.findOne({ where: { incidentId: id } });
     const investigation = await this.investigationRepo.findOne({ where: { incidentId: id } });
     const actionItems = await this.actionItemRepo.find({ where: { incidentId: id } });
@@ -2047,6 +2149,7 @@ export class IncidentsService implements OnModuleInit {
     investigationLevel?: InvestigationLevel | string;
     contractor?: string;
     contractorId?: number;
+    userId?: number;
     userRole?: string;
     origin?: string;
     search?: string;
@@ -2055,6 +2158,7 @@ export class IncidentsService implements OnModuleInit {
     endDate?: string;
   }) {
     const qb = this.incidentRepo.createQueryBuilder('incident');
+    applyDraftVisibilityScope(qb, 'incident', 'stage', 'reporterId', query.userId);
 
     const filterStage = query.stage || query.status;
 
@@ -2080,7 +2184,7 @@ export class IncidentsService implements OnModuleInit {
           qb.andWhere('incident.stage = :closedStage', { closedStage: 'CLOSED' });
         } else if (s === 'REOPENED') {
           qb.andWhere("incident.stage != 'CLOSED' AND incident.reopenLogs IS NOT NULL AND incident.reopenLogs != '[]'");
-        } else if (['HEADS_UP', 'INITIAL_REPORT', 'INVESTIGATION'].includes(s)) {
+        } else if (['DRAFT', 'HEADS_UP', 'INITIAL_REPORT', 'INVESTIGATION'].includes(s)) {
           qb.andWhere('incident.stage = :stage', { stage: s });
         } else {
           qb.andWhere('incident.stage = :stage', { stage: filterStage });
@@ -2602,6 +2706,7 @@ export class IncidentsService implements OnModuleInit {
    */
   async getDashboardStats(filters: { building?: string; contractor?: string; contractorId?: number; userRole?: string; dateRange?: string; startDate?: string; endDate?: string }) {
     const qb = this.incidentRepo.createQueryBuilder('incident');
+    qb.andWhere('incident.stage != :draftStage', { draftStage: IncidentStage.DRAFT });
 
     if (filters.building) {
       const buildings = (Array.isArray(filters.building) ? filters.building : String(filters.building).split(','))

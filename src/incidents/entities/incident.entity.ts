@@ -1,6 +1,7 @@
 import { Entity, Column, PrimaryGeneratedColumn, CreateDateColumn, UpdateDateColumn, OneToOne, OneToMany } from 'typeorm';
 
 export enum IncidentStage {
+  DRAFT = 'DRAFT',
   HEADS_UP = 'HEADS_UP',
   INITIAL_REPORT = 'INITIAL_REPORT',
   INVESTIGATION = 'INVESTIGATION',
@@ -144,6 +145,18 @@ export class Incident {
 
   @Column({ name: 'status', type: 'int', default: 1 })
   status: number;
+
+  @Column({ name: 'client_offline_id', type: 'varchar', length: 100, nullable: true, unique: true })
+  clientOfflineId?: string;
+
+  @Column({ name: 'synced_from_offline', type: 'boolean', default: false })
+  syncedFromOffline?: boolean;
+
+  @Column({ name: 'synced_at', type: 'datetime', nullable: true })
+  syncedAt?: Date;
+
+  @Column({ name: 'published_at', type: 'datetime', nullable: true })
+  publishedAt?: Date;
 
   @CreateDateColumn({ name: 'created_time', type: 'datetime' })
   createdTime: Date;

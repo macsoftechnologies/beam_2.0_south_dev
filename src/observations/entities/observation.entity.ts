@@ -19,6 +19,7 @@ export enum ObservationRiskLevel {
 }
 
 export enum ObservationStatus {
+  DRAFT = 'DRAFT',
   OPEN = 'OPEN',
   ASSIGNED = 'ASSIGNED',
   ACCEPTED = 'ACCEPTED',
@@ -163,6 +164,18 @@ export class Observation {
 
   @Column({ name: 'escalated_incident_id', type: 'int', nullable: true })
   escalatedIncidentId?: number;
+
+  @Column({ name: 'client_offline_id', type: 'varchar', length: 100, nullable: true, unique: true })
+  clientOfflineId?: string;
+
+  @Column({ name: 'synced_from_offline', type: 'boolean', default: false })
+  syncedFromOffline?: boolean;
+
+  @Column({ name: 'synced_at', type: 'datetime', nullable: true })
+  syncedAt?: Date;
+
+  @Column({ name: 'published_at', type: 'datetime', nullable: true })
+  publishedAt?: Date;
 
   @CreateDateColumn({ name: 'created_time', type: 'datetime' })
   createdTime: Date;

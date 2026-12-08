@@ -187,6 +187,21 @@ export class SpotCheck {
   @Column({ name: 'created_by_role', type: 'varchar', length: 100, nullable: true })
   createdByRole?: string;
 
+  @Column({ name: 'client_offline_id', type: 'varchar', length: 100, nullable: true, unique: true })
+  clientOfflineId?: string;
+
+  @Column({ name: 'synced_from_offline', type: 'boolean', default: false })
+  syncedFromOffline?: boolean;
+
+  @Column({ name: 'synced_at', type: 'datetime', nullable: true })
+  syncedAt?: Date;
+
+  @Column({ name: 'published_at', type: 'datetime', nullable: true })
+  publishedAt?: Date;
+
+  @Column({ name: 'audit_logs', type: 'json', nullable: true })
+  auditLogs?: any[];
+
   @CreateDateColumn({ name: 'created_time' })
   createdTime: Date;
 

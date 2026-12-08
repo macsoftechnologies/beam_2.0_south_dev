@@ -1,4 +1,4 @@
-import { IsString, IsNotEmpty, IsOptional, IsEnum, IsNumber, IsArray } from 'class-validator';
+import { IsString, IsNotEmpty, IsOptional, IsEnum, IsNumber, IsArray, IsBoolean } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { ObservationType, NatureOfFinding, ObservationRiskLevel } from '../entities/observation.entity';
 
@@ -143,4 +143,18 @@ export class CreateObservationDto {
   @IsString()
   @IsOptional()
   immediateActionTaken?: string;
+
+  @IsString()
+  @IsOptional()
+  clientOfflineId?: string;
+
+  @IsBoolean()
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === 1 || value === '1')
+  saveAsDraft?: boolean;
+
+  @IsBoolean()
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true' || value === 1 || value === '1')
+  isOfflineSync?: boolean;
 }

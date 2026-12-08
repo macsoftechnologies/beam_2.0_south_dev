@@ -1,10 +1,11 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, Res } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, Res, Req } from '@nestjs/common';
 import type { Response } from 'express';
 import { SpotChecksService } from '../services/spot-checks.service';
 import { SpotCheckPdfService } from '../services/spot-check-pdf.service';
 import { CreateSpotCheckDto } from '../dtos/create-spot-check.dto';
 import { UpdateSpotCheckDto } from '../dtos/update-spot-check.dto';
 import { buildReadOnlyUrl } from '../../common/utils/readonly-url.util';
+import { resolveRequestUserId } from '../../common/utils/request-user.util';
 
 @Controller('spot-checks')
 export class SpotChecksController {
@@ -18,8 +19,19 @@ export class SpotChecksController {
    * POST /spot-checks
    */
   @Post()
-  async create(@Body() dto: CreateSpotCheckDto, @Query('userRole') userRole?: string) {
-    return await this.scService.create(dto, { role: userRole });
+  async create(@Body() dto: CreateSpotCheckDto, @Req() req: any, @Query('userRole') userRole?: string) {
+    const reqUserId = resolveRequestUserId(req, dto.createdByUserId);
+    return await this.scService.create(dto, { id: reqUserId, role: userRole });
+  }
+
+  /**
+   * Publish a DRAFT Spot Check to its original COMPLETED status
+   * POST /spot-checks/:id/publish
+   */
+  @Post(':id/publish')
+  async publishDraft(@Param('id') id: string, @Req() req: any, @Query('userId') userId?: string) {
+    const reqUserId = resolveRequestUserId(req, userId);
+    return await this.scService.publishDraft(parseInt(id, 10), reqUserId);
   }
 
   /**
@@ -52,6 +64,8 @@ export class SpotChecksController {
    */
   @Get()
   async findAll(
+    @Req() req: any,
+    @Query('userId') userId?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('status') status?: string,
@@ -66,6 +80,7 @@ export class SpotChecksController {
     @Query('dateTo') dateTo?: string,
   ) {
     const cId = contractorId ? parseInt(contractorId, 10) : undefined;
+    const reqUserId = resolveRequestUserId(req, userId);
     const res: any = await this.scService.findAll({
       page: page ? parseInt(page, 10) : 1,
       limit: limit ? parseInt(limit, 10) : 10,
@@ -74,6 +89,7 @@ export class SpotChecksController {
       building,
       contractor,
       contractorId: cId,
+      userId: reqUserId,
       userRole,
       compliance,
       inspector,
@@ -137,8 +153,9 @@ export class SpotChecksController {
    * GET /spot-checks/:id
    */
   @Get(':id')
-  async findOne(@Param('id') id: string) {
-    const sc: any = await this.scService.findOne(parseInt(id, 10));
+  async findOne(@Param('id') id: string, @Req() req: any, @Query('userId') userId?: string) {
+    const reqUserId = resolveRequestUserId(req, userId);
+    const sc: any = await this.scService.findOne(parseInt(id, 10), reqUserId, true);
     if (sc?.id) {
       sc.readOnlyUrl = buildReadOnlyUrl('spot-checks', sc.id);
     }

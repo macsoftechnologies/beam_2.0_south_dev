@@ -12,6 +12,7 @@ import { CreateActionItemDto, UpdateActionItemDto } from '../dtos/action-item.dt
 import { IncidentStage, InvestigationLevel } from '../entities/incident.entity';
 import { incidentMulterConfig } from '../config/multer.config';
 import { buildReadOnlyUrl } from '../../common/utils/readonly-url.util';
+import { resolveRequestUserId } from '../../common/utils/request-user.util';
 
 @Controller('incidents')
 export class IncidentsController {
@@ -85,8 +86,26 @@ export class IncidentsController {
    * POST /incidents/headsup
    */
   @Post('headsup')
-  async submitHeadsUp(@Body() dto: CreateHeadsUpDto) {
+  async submitHeadsUp(@Body() dto: CreateHeadsUpDto, @Request() req: any) {
+    if (dto.submittedById === undefined || dto.submittedById === null) {
+      const reqUserId = resolveRequestUserId(req);
+      if (reqUserId !== undefined) dto.submittedById = reqUserId;
+    }
     return await this.incidentsService.submitHeadsUp(dto);
+  }
+
+  /**
+   * Publish a DRAFT Incident Heads-Up to active HEADS_UP stage
+   * POST /incidents/:id/publish
+   */
+  @Post(':id/publish')
+  async publishHeadsUpDraft(
+    @Param('id', ParseIntPipe) id: number,
+    @Request() req: any,
+    @Query('userId') userId?: string,
+  ) {
+    const reqUserId = resolveRequestUserId(req, userId);
+    return await this.incidentsService.publishHeadsUpDraft(id, reqUserId);
   }
 
   /**
@@ -361,8 +380,9 @@ export class IncidentsController {
    * GET /incidents/:id
    */
   @Get(':id')
-  async getIncidentDetails(@Param('id', ParseIntPipe) id: number) {
-    const details: any = await this.incidentsService.getIncidentDetails(id);
+  async getIncidentDetails(@Param('id', ParseIntPipe) id: number, @Request() req: any, @Query('userId') userId?: string) {
+    const reqUserId = resolveRequestUserId(req, userId);
+    const details: any = await this.incidentsService.getIncidentDetails(id, reqUserId, true);
     const readOnlyUrl = buildReadOnlyUrl('incident-management', details?.incident?.id || id);
     if (details?.incident) details.incident.readOnlyUrl = readOnlyUrl;
     return { ...details, readOnlyUrl };
@@ -374,6 +394,8 @@ export class IncidentsController {
    */
   @Get()
   async findAll(
+    @Request() req: any,
+    @Query('userId') userId?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
     @Query('statusChip') statusChip?: string,
@@ -402,6 +424,7 @@ export class IncidentsController {
     const cId = contractorId ? parseInt(contractorId, 10) : undefined;
     const pageNum = page ? parseInt(page, 10) : 1;
     const limitNum = limit ? (limit.toLowerCase() === 'all' ? 0 : parseInt(limit, 10)) : 10;
+    const reqUserId = resolveRequestUserId(req, userId);
 
     const res: any = await this.incidentsService.findAll({
       page: pageNum,
@@ -417,6 +440,7 @@ export class IncidentsController {
       investigationLevel,
       contractor,
       contractorId: cId,
+      userId: reqUserId,
       userRole,
       origin,
       search,

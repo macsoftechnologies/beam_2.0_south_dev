@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsArray, IsNumber } from 'class-validator';
+import { IsString, IsOptional, IsArray, IsNumber, IsBoolean } from 'class-validator';
 
 export class CreateSpotCheckDto {
   @IsOptional()
@@ -215,4 +215,20 @@ export class CreateSpotCheckDto {
   @IsOptional()
   @IsString()
   createdByRole?: string;
+
+  @IsOptional()
+  @IsString()
+  safetyIssueClientOfflineId?: string;
+
+  @IsOptional()
+  @IsString()
+  clientOfflineId?: string;
+
+  @IsOptional()
+  @IsBoolean()
+  saveAsDraft?: boolean;
+
+  @IsOptional()
+  @IsBoolean()
+  isOfflineSync?: boolean;
 }

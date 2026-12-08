@@ -10,6 +10,9 @@ export enum ObservationActionType {
   CLOSED = 'CLOSED',
   ESCALATED = 'ESCALATED',
   EDITED = 'EDITED',
+  OFFLINE_DRAFT_SYNCED = 'OFFLINE_DRAFT_SYNCED',
+  DRAFT_SAVED = 'DRAFT_SAVED',
+  DRAFT_PUBLISHED = 'DRAFT_PUBLISHED',
 }
 
 @Entity('observation_action_logs')

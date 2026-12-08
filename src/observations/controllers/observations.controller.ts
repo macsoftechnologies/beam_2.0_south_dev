@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Put, Delete, Body, Param, Query, ParseIntPipe, UseInterceptors, UploadedFiles, UploadedFile, BadRequestException, Res } from '@nestjs/common';
+import { Controller, Get, Post, Put, Delete, Body, Param, Query, ParseIntPipe, UseInterceptors, UploadedFiles, UploadedFile, BadRequestException, Res, Req } from '@nestjs/common';
 import { Response } from 'express';
 import { FilesInterceptor, FileInterceptor } from '@nestjs/platform-express';
 import 'multer';
@@ -10,6 +10,7 @@ import { ContractorReviewDto, ReassignObservationDto, ResolveObservationDto, Clo
 import { ObservationType, ObservationRiskLevel, ObservationStatus } from '../entities/observation.entity';
 import { observationMulterConfig } from '../config/multer.config';
 import { buildReadOnlyUrl } from '../../common/utils/readonly-url.util';
+import { resolveRequestUserId } from '../../common/utils/request-user.util';
 
 @Controller('observations')
 export class ObservationsController {
@@ -23,8 +24,9 @@ export class ObservationsController {
    * GET /observations/:id/download-pdf
    */
   @Get(':id/download-pdf')
-  async downloadPdf(@Param('id') id: string, @Res() res: any) {
-    const details = await this.obsService.findOne(id);
+  async downloadPdf(@Param('id') id: string, @Req() req: any, @Res() res: any) {
+    const reqUserId = resolveRequestUserId(req);
+    const details = await this.obsService.findOne(id, reqUserId, true);
     const obs = details.observation;
     const history = details.history || [];
     const pdfBuffer = await this.obsPdfService.generateObservationPdf(obs, history);
@@ -64,7 +66,12 @@ export class ObservationsController {
   async createObservation(
     @Body() dto: CreateObservationDto,
     @UploadedFiles() files?: any[],
+    @Req() req?: any,
   ) {
+    if (dto.createdByUserId === undefined || dto.createdByUserId === null) {
+      const reqUserId = resolveRequestUserId(req);
+      if (reqUserId !== undefined) dto.createdByUserId = reqUserId;
+    }
     let photosList: string[] = [];
 
     if (dto.photos) {
@@ -88,6 +95,20 @@ export class ObservationsController {
     dto.photos = photosList;
 
     return await this.obsService.createObservation(dto);
+  }
+
+  /**
+   * Publish a DRAFT Safety Observation to its original active status (OPEN / ASSIGNED / CLOSED)
+   * POST /observations/:id/publish
+   */
+  @Post(':id/publish')
+  async publishDraft(
+    @Param('id', ParseIntPipe) id: number,
+    @Req() req: any,
+    @Query('userId') userId?: string,
+  ) {
+    const reqUserId = resolveRequestUserId(req, userId);
+    return await this.obsService.publishDraft(id, reqUserId);
   }
 
   /**
@@ -235,8 +256,9 @@ export class ObservationsController {
    * GET /observations/:id
    */
   @Get(':id')
-  async findOne(@Param('id') id: string) {
-    const details: any = await this.obsService.findOne(id);
+  async findOne(@Param('id') id: string, @Req() req: any, @Query('userId') userId?: string) {
+    const reqUserId = resolveRequestUserId(req, userId);
+    const details: any = await this.obsService.findOne(id, reqUserId, true);
     const readOnlyUrl = buildReadOnlyUrl('safety-observations', details?.observation?.id || id);
     if (details?.observation) details.observation.readOnlyUrl = readOnlyUrl;
     return { ...details, readOnlyUrl };
@@ -248,6 +270,7 @@ export class ObservationsController {
    */
   @Get()
   async findAll(
+    @Req() req: any,
     @Query('status') status?: string,
     @Query('type') type?: string,
     @Query('riskLevel') riskLevel?: string,
@@ -262,7 +285,7 @@ export class ObservationsController {
     @Query('limit') limit?: string,
   ) {
     const cId = contractorId ? parseInt(contractorId, 10) : undefined;
-    const uId = userId ? parseInt(userId, 10) : undefined;
+    const uId = resolveRequestUserId(req, userId);
     const pageNum = page ? parseInt(page, 10) : undefined;
     const limitNum = limit ? parseInt(limit, 10) : undefined;
     const res: any = await this.obsService.findAll({
