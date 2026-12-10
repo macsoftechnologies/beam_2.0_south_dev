@@ -3655,6 +3655,7 @@ export class RequestsService implements OnModuleInit {
             userId: req.userId || '',
             Company_Name: req.companyName || '',
             PermitNo: req.permitNo || '',
+            copied_from_permit_no: req.copiedFromPermitNo || '',
             Sub_Contractor_Id: req.subContractorId || '',
             subContractorName:
               (req as any).subcontractor?.subContractorName || '',
@@ -4303,6 +4304,7 @@ export class RequestsService implements OnModuleInit {
             userId: req.userId || '',
             Company_Name: req.companyName || '',
             PermitNo: req.permitNo || '',
+            copied_from_permit_no: req.copiedFromPermitNo || '',
             Sub_Contractor_Id: req.subContractorId || '',
             subContractorName: (req as any).subcontractor?.subContractorName || '',
             Foreman: req.foreman || '',
@@ -6311,6 +6313,7 @@ export class RequestsService implements OnModuleInit {
         userId: dto.userId ?? originalRequest.userId,
         companyName: dto.Company_Name ?? originalRequest.companyName,
         permitNo: newPermitNo,
+        copiedFromPermitNo: originalRequest.permitNo || dto.PermitNo || undefined,
         subContractorId: dto.Sub_Contractor_Id ?? originalRequest.subContractorId,
         foreman: dto.Foreman ?? originalRequest.foreman,
         foremanPhoneNumber: dto.Foreman_Phone_Number ?? originalRequest.foremanPhoneNumber,
@@ -6499,6 +6502,7 @@ export class RequestsService implements OnModuleInit {
       status: 200,
       message: 'Request Created Successfully',
       created_ids: createdIds,
+      copied_from_permit_no: originalRequest.permitNo,
     };
   }
 
@@ -6592,6 +6596,7 @@ export class RequestsService implements OnModuleInit {
       created_by_user: (req as any).user?.username || '',
       Company_Name: req.companyName || '',
       PermitNo: req.permitNo || '',
+      copied_from_permit_no: req.copiedFromPermitNo || '',
       Sub_Contractor_Id: req.subContractorId || '',
       subContractorName: (req as any).subcontractor?.subContractorName || '',
       Foreman: req.foreman || '',

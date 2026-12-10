@@ -1904,6 +1904,7 @@ export function generatePermitHtml(data: any): string {
         <!-- Row 2: Permit # Title below logos (Center Aligned) -->
         <div class="header-details-row" style="width: 100%; text-align: center;">
           <h1 class="permit-title" style="margin: 0 auto; font-size: 25px; font-weight: 800; color: #1e293b; letter-spacing: -0.2px; text-align: center;">Permit <span style="color: #ea580c; font-weight: 800;">#${data.PermitNo || '-'}</span></h1>
+          ${data.copied_from_permit_no ? `<div style="margin-top: 4px; font-size: 12px; font-weight: 600; color: #64748b;">Copied from Permit <span style="color: #ea580c;">#${data.copied_from_permit_no}</span></div>` : ''}
         </div>
       </div>
       

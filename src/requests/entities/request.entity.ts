@@ -14,6 +14,9 @@ export class RequestEntity {
   @Column({ name: 'PermitNo', type: 'varchar', length: 200, nullable: true })
   permitNo?: string;
 
+  @Column({ name: 'copied_from_permit_no', type: 'varchar', length: 200, nullable: true })
+  copiedFromPermitNo?: string;
+
   @Column({ name: 'Sub_Contractor_Id', type: 'int', nullable: true })
   subContractorId?: number;
 
