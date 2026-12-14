@@ -520,13 +520,13 @@ export class SafetyInspectionPdfService {
       let h = 34; // base row height
       if (it.comment) h += 28;
       const ph = Array.isArray(it.photos) ? it.photos : (typeof it.photos === 'string' && it.photos ? [it.photos] : []);
-      if (ph.length > 0) h += Math.ceil(ph.length / 3) * 128 + 16;
+      if (ph.length > 0) h += Math.ceil(ph.length / 2) * 224 + 18;
       const issues = Array.isArray(it.enrichedIssues) ? it.enrichedIssues : [];
       if (issues.length > 0) {
         issues.forEach((iss: any) => {
           const obs = iss?.observationDetails || iss;
           const obsPh = Array.isArray(obs?.photos) ? obs.photos : (typeof obs?.photos === 'string' && obs.photos ? [obs.photos] : []);
-          h += obsPh.length > 0 ? 90 + Math.ceil(obsPh.length / 3) * 116 : 90;
+          h += obsPh.length > 0 ? 90 + Math.ceil(obsPh.length / 2) * 204 : 90;
         });
       }
       return h;
@@ -1010,14 +1010,21 @@ export class SafetyInspectionPdfService {
           .photos-grid {
             display: flex;
             flex-wrap: wrap;
-            gap: 8px;
+            gap: 14px;
+            margin-top: 6px;
           }
           .item-photo {
-            width: 165px;
-            height: 120px;
+            flex: 0 0 calc(50% - 7px);
+            width: calc(50% - 7px);
+            box-sizing: border-box;
+            height: 210px;
             object-fit: cover;
-            border-radius: 3px;
+            border-radius: 5px;
             border: 1px solid #cbd5e1;
+            padding: 4px;
+            background: #ffffff;
+            page-break-inside: avoid;
+            break-inside: avoid;
           }
 
           /* ── Attached Observations ── */
@@ -1033,15 +1040,21 @@ export class SafetyInspectionPdfService {
           .obs-photos-grid {
             display: flex;
             flex-wrap: wrap;
-            gap: 8px;
-            margin-top: 4px;
+            gap: 12px;
+            margin-top: 6px;
           }
           .obs-photo {
-            width: 150px;
-            height: 110px;
+            flex: 0 0 calc(50% - 6px);
+            width: calc(50% - 6px);
+            box-sizing: border-box;
+            height: 190px;
             object-fit: cover;
-            border-radius: 3px;
+            border-radius: 5px;
             border: 1px solid #cbd5e1;
+            padding: 4px;
+            background: #ffffff;
+            page-break-inside: avoid;
+            break-inside: avoid;
           }
 
           /* ── Footer ── */

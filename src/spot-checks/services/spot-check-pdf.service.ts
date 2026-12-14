@@ -883,11 +883,11 @@ export class SpotCheckPdfService {
             return `
               <div style="margin-top: 10px; border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px; background: #f8fafc;">
                 <div style="font-weight: 700; font-size: 9px; color: #0f172a; margin-bottom: 6px;">Attached Photographs Evidence:</div>
-                <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+                <div style="display: flex; gap: 14px; flex-wrap: wrap;">
                   ${photosWithImage.map((p, i) => `
-                    <div style="border: 1px solid #cbd5e1; border-radius: 4px; padding: 4px; background: #ffffff; text-align: center;">
-                      <img src="${p.previewUrl}" style="width: 140px; height: 95px; object-fit: cover; border-radius: 3px;" alt="Photo ${i+1}" />
-                      <div style="font-size: 8px; font-weight: 600; color: #334155; margin-top: 3px;">${p.desc || p.fileName || `Photo ${i+1}`}</div>
+                    <div style="flex: 0 0 calc(50% - 7px); width: calc(50% - 7px); box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 5px; padding: 6px; background: #ffffff; text-align: center; page-break-inside: avoid; break-inside: avoid;">
+                      <img src="${p.previewUrl}" style="width: 100%; height: 210px; object-fit: cover; border-radius: 4px; display: block;" alt="Photo ${i+1}" />
+                      <div style="font-size: 9px; font-weight: 600; color: #334155; margin-top: 5px;">${p.desc || p.fileName || `Photo ${i+1}`}</div>
                     </div>
                   `).join('')}
                 </div>

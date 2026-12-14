@@ -500,15 +500,22 @@ export class ObservationPdfService {
     .photos-grid {
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
-      margin-top: 2px;
+      gap: 14px;
+      margin-top: 6px;
+      margin-bottom: 6px;
     }
     .item-photo {
-      width: 70px;
-      height: 50px;
+      flex: 0 0 calc(50% - 7px);
+      width: calc(50% - 7px);
+      box-sizing: border-box;
+      height: 210px;
       object-fit: cover;
-      border-radius: 2px;
+      border-radius: 5px;
       border: 1px solid #cbd5e1;
+      padding: 4px;
+      background: #ffffff;
+      page-break-inside: avoid;
+      break-inside: avoid;
     }
 
     /* ── Footer ── */
@@ -720,9 +727,9 @@ export class ObservationPdfService {
           ${log.resolvedLogPhotos && log.resolvedLogPhotos.length > 0 ? `
           <div style="margin-top: 4px; padding-top: 4px; border-top: 1px dashed #cbd5e1;">
             <div style="font-size: 7.5px; font-weight: 700; color: #64748b; margin-bottom: 2px;">ATTACHED PHOTOS (${log.resolvedLogPhotos.length}):</div>
-            <div style="display: flex; flex-wrap: wrap; gap: 5px;">
+            <div style="display: flex; flex-wrap: wrap; gap: 8px;">
               ${log.resolvedLogPhotos.map((src) => `
-                <img src="${src}" style="width: 54px; height: 38px; object-fit: cover; border-radius: 2px; border: 1px solid #cbd5e1;" alt="Log Attachment" />
+                <img src="${src}" style="width: calc(50% - 4px); height: 120px; object-fit: cover; border-radius: 4px; border: 1px solid #cbd5e1; box-sizing: border-box;" alt="Log Attachment" />
               `).join('')}
             </div>
           </div>` : ''}
