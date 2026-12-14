@@ -520,11 +520,13 @@ export class SafetyInspectionPdfService {
       let h = 34; // base row height
       if (it.comment) h += 28;
       const ph = Array.isArray(it.photos) ? it.photos : (typeof it.photos === 'string' && it.photos ? [it.photos] : []);
-      if (ph.length > 0) h += 55;
+      if (ph.length > 0) h += Math.ceil(ph.length / 3) * 128 + 16;
       const issues = Array.isArray(it.enrichedIssues) ? it.enrichedIssues : [];
       if (issues.length > 0) {
-        issues.forEach(() => {
-          h += 90;
+        issues.forEach((iss: any) => {
+          const obs = iss?.observationDetails || iss;
+          const obsPh = Array.isArray(obs?.photos) ? obs.photos : (typeof obs?.photos === 'string' && obs.photos ? [obs.photos] : []);
+          h += obsPh.length > 0 ? 90 + Math.ceil(obsPh.length / 3) * 116 : 90;
         });
       }
       return h;
@@ -545,7 +547,7 @@ export class SafetyInspectionPdfService {
 
     items.forEach((it, idx) => {
       const h = estimateItemHeight(it);
-      const exceedsCapacity = curBucket.length >= 4 && (curHeight + h > curCap);
+      const exceedsCapacity = curBucket.length >= 1 && (curHeight + h > curCap);
       const exceedsMaxCount = curBucket.length >= maxItemsCurPage;
 
       if (exceedsCapacity || exceedsMaxCount) {
@@ -1008,13 +1010,13 @@ export class SafetyInspectionPdfService {
           .photos-grid {
             display: flex;
             flex-wrap: wrap;
-            gap: 6px;
+            gap: 8px;
           }
           .item-photo {
-            width: 54px;
-            height: 38px;
+            width: 165px;
+            height: 120px;
             object-fit: cover;
-            border-radius: 2px;
+            border-radius: 3px;
             border: 1px solid #cbd5e1;
           }
 
@@ -1030,14 +1032,15 @@ export class SafetyInspectionPdfService {
           }
           .obs-photos-grid {
             display: flex;
-            gap: 5px;
-            margin-top: 3px;
+            flex-wrap: wrap;
+            gap: 8px;
+            margin-top: 4px;
           }
           .obs-photo {
-            width: 48px;
-            height: 36px;
+            width: 150px;
+            height: 110px;
             object-fit: cover;
-            border-radius: 2px;
+            border-radius: 3px;
             border: 1px solid #cbd5e1;
           }
 
