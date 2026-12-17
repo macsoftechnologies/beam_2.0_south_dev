@@ -159,6 +159,9 @@ export class Observation {
   @Column({ name: 'closure_comments', type: 'text', nullable: true })
   closureComments?: string;
 
+  @Column({ name: 'closure_photos', type: 'json', nullable: true })
+  closurePhotos?: string[];
+
   @Column({ name: 'closure_signature', type: 'text', nullable: true })
   closureSignature?: string;
 

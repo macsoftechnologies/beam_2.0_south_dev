@@ -118,6 +118,9 @@ export class ObservationsService implements OnModuleInit {
       try {
         await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`published_at\` DATETIME NULL;`);
       } catch { }
+      try {
+        await this.obsRepo.query(`ALTER TABLE \`observations\` ADD COLUMN \`closure_photos\` JSON NULL;`);
+      } catch { }
 
       await this.logRepo.query(`
         CREATE TABLE IF NOT EXISTS \`observation_action_logs\` (
@@ -277,6 +280,19 @@ export class ObservationsService implements OnModuleInit {
       ? await this.resolveCreatorContact(dto.createdByUserId, dto.createdByUserName)
       : {};
 
+    let resolvedCreatedByContractorId = dto.createdByContractorId;
+    if (!resolvedCreatedByContractorId && dto.createdByUserId && String(dto.createdByRole || '').toUpperCase().includes('CONTRACTOR')) {
+      try {
+        const cRows = await this.obsRepo.query(
+          `SELECT u.typeId, s.id as subId FROM users u LEFT JOIN subcontractors s ON (s.id = u.typeId OR s.username = u.username) WHERE u.id = ? LIMIT 1`,
+          [dto.createdByUserId],
+        );
+        if (cRows && cRows[0]) {
+          resolvedCreatedByContractorId = cRows[0].subId || cRows[0].typeId || undefined;
+        }
+      } catch {}
+    }
+
     const observation = this.obsRepo.create({
       observationNumber,
       observationType: obsType,
@@ -313,7 +329,7 @@ export class ObservationsService implements OnModuleInit {
       createdByUserName: dto.createdByUserName || 'Safety Officer',
       createdByEmail: dto.createdByEmail?.trim() || resolvedCreatorContact.email || undefined,
       createdByPhone: dto.createdByPhone?.trim() || resolvedCreatorContact.phone || undefined,
-      createdByContractorId: dto.createdByContractorId,
+      createdByContractorId: resolvedCreatedByContractorId,
       createdByRole: dto.createdByRole || 'DEPARTMENT',
     });
 
@@ -800,6 +816,7 @@ export class ObservationsService implements OnModuleInit {
     obs.closedBy = dto.closedBy;
     obs.closedTime = new Date();
     if (dto.closureComments) obs.closureComments = dto.closureComments;
+    if (dto.closurePhotos && dto.closurePhotos.length > 0) obs.closurePhotos = dto.closurePhotos;
     if (dto.signature) obs.closureSignature = saveBase64Signature(dto.signature, `sig_obs_close_${id}`);
 
     const savedObs = await this.obsRepo.save(obs);
@@ -812,6 +829,7 @@ export class ObservationsService implements OnModuleInit {
       performedByUserName: dto.closedBy,
       performedByUserRole: performedRole,
       remarks: dto.closureComments || 'Observation verified and closed out by Department / HSE.',
+      photos: dto.closurePhotos && dto.closurePhotos.length > 0 ? dto.closurePhotos : undefined,
     });
 
     await this.logRepo.save(log);
@@ -974,6 +992,42 @@ export class ObservationsService implements OnModuleInit {
   /**
    * List observations with RBAC contractor data scoping & filters
    */
+  private applyDateRangeFilter(qb: any, startDate?: string, endDate?: string, range?: string) {
+    let effectiveStart = startDate?.trim() || '';
+    let effectiveEnd = endDate?.trim() || '';
+
+    if (!effectiveStart && !effectiveEnd && range && range !== 'all' && range !== 'custom') {
+      const now = new Date();
+      const todayStr = now.toISOString().split('T')[0];
+      if (range === 'week' || range === '7d') {
+        const d = new Date(now);
+        const day = d.getDay();
+        const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+        effectiveStart = new Date(d.setDate(diff)).toISOString().split('T')[0];
+        effectiveEnd = todayStr;
+      } else if (range === '30d') {
+        effectiveStart = new Date(Date.now() - 30 * 864e5).toISOString().split('T')[0];
+        effectiveEnd = todayStr;
+      } else if (range === '90d') {
+        effectiveStart = new Date(Date.now() - 90 * 864e5).toISOString().split('T')[0];
+        effectiveEnd = todayStr;
+      } else if (range === 'year') {
+        effectiveStart = `${now.getFullYear()}-01-01`;
+        effectiveEnd = todayStr;
+      } else if (range === '13m') {
+        effectiveStart = new Date(Date.now() - 395 * 864e5).toISOString().split('T')[0];
+        effectiveEnd = todayStr;
+      }
+    }
+
+    if (effectiveStart) {
+      qb.andWhere('DATE(COALESCE(obs.observationDate, obs.createdTime)) >= :startDate', { startDate: effectiveStart });
+    }
+    if (effectiveEnd) {
+      qb.andWhere('DATE(COALESCE(obs.observationDate, obs.createdTime)) <= :endDate', { endDate: effectiveEnd });
+    }
+  }
+
   async findAll(query: {
     status?: ObservationStatus | string;
     type?: ObservationType | string;
@@ -985,6 +1039,9 @@ export class ObservationsService implements OnModuleInit {
     userId?: number;
     userRole?: string;
     search?: string;
+    range?: string;
+    startDate?: string;
+    endDate?: string;
     page?: number;
     limit?: number;
   }) {
@@ -1082,14 +1139,17 @@ export class ObservationsService implements OnModuleInit {
       }
 
       const orConditions: string[] = [];
+      const assignedOrs: string[] = [];
       const filterParams: any = {};
 
       if (resolvedSubcontractorId || query.contractorId) {
         filterParams.subId = resolvedSubcontractorId || query.contractorId;
         filterParams.contractorId = query.contractorId || resolvedSubcontractorId;
-        orConditions.push(
+        assignedOrs.push(
           'obs.assignedContractorId = :subId',
           'obs.assignedContractorId = :contractorId',
+        );
+        orConditions.push(
           'obs.createdByContractorId = :subId',
           'obs.createdByContractorId = :contractorId',
         );
@@ -1102,29 +1162,12 @@ export class ObservationsService implements OnModuleInit {
 
       if (resolvedContractorName) {
         filterParams.contractorName = `%${resolvedContractorName}%`;
-        orConditions.push('obs.assignedContractorName LIKE :contractorName');
+        assignedOrs.push('obs.assignedContractorName LIKE :contractorName');
       }
 
-      // Check involvement in any action log (creator, rejected, previous contractor in reassignments, or reviewer)
-      const logOrs: string[] = [];
-      if (filterParams.userId) {
-        logOrs.push('al.performed_by_user_id = :userId');
-      }
-      if (filterParams.contractorId && filterParams.contractorId !== filterParams.userId) {
-        logOrs.push('al.performed_by_user_id = :contractorId');
-      }
-      if (resolvedContractorName) {
-        logOrs.push(
-          'al.previous_contractor LIKE :contractorName',
-          'al.new_contractor LIKE :contractorName',
-          'al.performed_by_user_name LIKE :contractorName',
-        );
-      }
-
-      if (logOrs.length > 0) {
-        orConditions.push(
-          `EXISTS (SELECT 1 FROM observation_action_logs al WHERE al.observation_id = obs.id AND (${logOrs.join(' OR ')}))`,
-        );
+      if (assignedOrs.length > 0) {
+        filterParams.rejectedStatus = ObservationStatus.REJECTED;
+        orConditions.push(`((${assignedOrs.join(' OR ')}) AND obs.status != :rejectedStatus)`);
       }
 
       if (orConditions.length > 0) {
@@ -1220,6 +1263,8 @@ export class ObservationsService implements OnModuleInit {
       );
     }
 
+    this.applyDateRangeFilter(qb, query.startDate, query.endDate, query.range);
+
     qb.orderBy('obs.id', 'DESC');
 
     // Calculate overall statistics across the entire matching dataset (not paginated)
@@ -1227,6 +1272,8 @@ export class ObservationsService implements OnModuleInit {
       total: 0,
       positive: 0,
       needsAttention: 0,
+      needsAttentionOpen: 0,
+      needsAttentionClosed: 0,
       positiveRatio: 0,
       activeAssigned: 0,
     };
@@ -1239,6 +1286,8 @@ export class ObservationsService implements OnModuleInit {
           'COUNT(obs.id) as total',
           `SUM(CASE WHEN obs.observationType = '${ObservationType.POSITIVE}' THEN 1 ELSE 0 END) as positive`,
           `SUM(CASE WHEN obs.observationType = '${ObservationType.NEEDS_ATTENTION}' THEN 1 ELSE 0 END) as needsAttention`,
+          `SUM(CASE WHEN obs.observationType = '${ObservationType.NEEDS_ATTENTION}' AND UPPER(COALESCE(obs.status, '')) != '${ObservationStatus.CLOSED}' THEN 1 ELSE 0 END) as needsAttentionOpen`,
+          `SUM(CASE WHEN obs.observationType = '${ObservationType.NEEDS_ATTENTION}' AND UPPER(COALESCE(obs.status, '')) = '${ObservationStatus.CLOSED}' THEN 1 ELSE 0 END) as needsAttentionClosed`,
           `SUM(CASE WHEN obs.status IN ('${ObservationStatus.ASSIGNED}', '${ObservationStatus.ACCEPTED}') THEN 1 ELSE 0 END) as activeAssigned`,
         ])
         .getRawOne();
@@ -1246,6 +1295,8 @@ export class ObservationsService implements OnModuleInit {
       const totalCount = parseInt(statsRaw?.total || '0', 10);
       const positiveCount = parseInt(statsRaw?.positive || '0', 10);
       const needsAttentionCount = parseInt(statsRaw?.needsAttention || '0', 10);
+      const needsAttentionOpenCount = parseInt(statsRaw?.needsAttentionOpen || '0', 10);
+      const needsAttentionClosedCount = parseInt(statsRaw?.needsAttentionClosed || '0', 10);
       const activeAssignedCount = parseInt(statsRaw?.activeAssigned || '0', 10);
       const positiveRatio = totalCount > 0 ? Math.round((positiveCount / totalCount) * 100) : 0;
 
@@ -1253,6 +1304,8 @@ export class ObservationsService implements OnModuleInit {
         total: totalCount,
         positive: positiveCount,
         needsAttention: needsAttentionCount,
+        needsAttentionOpen: needsAttentionOpenCount,
+        needsAttentionClosed: needsAttentionClosedCount,
         positiveRatio,
         activeAssigned: activeAssignedCount,
       };
@@ -1291,7 +1344,7 @@ export class ObservationsService implements OnModuleInit {
   /**
    * High-performance SQL Aggregation for Safety Observations Dashboard (handles 1,000,000+ records in <10ms)
    */
-  async getDashboardStats(filters: { building?: string; contractor?: string; contractorId?: number; userId?: number; userRole?: string; range?: string }) {
+  async getDashboardStats(filters: { building?: string; contractor?: string; contractorId?: number; userId?: number; userRole?: string; range?: string; startDate?: string; endDate?: string }) {
     const qb = this.obsRepo.createQueryBuilder('obs');
     qb.andWhere('obs.status != :draftStatus', { draftStatus: ObservationStatus.DRAFT });
 
@@ -1385,14 +1438,17 @@ export class ObservationsService implements OnModuleInit {
       }
 
       const orConditions: string[] = [];
+      const assignedOrs: string[] = [];
       const filterParams: any = {};
 
       if (resolvedSubcontractorId || filters.contractorId) {
         filterParams.subId = resolvedSubcontractorId || filters.contractorId;
         filterParams.contractorId = filters.contractorId || resolvedSubcontractorId;
-        orConditions.push(
+        assignedOrs.push(
           'obs.assignedContractorId = :subId',
           'obs.assignedContractorId = :contractorId',
+        );
+        orConditions.push(
           'obs.createdByContractorId = :subId',
           'obs.createdByContractorId = :contractorId',
         );
@@ -1405,29 +1461,12 @@ export class ObservationsService implements OnModuleInit {
 
       if (resolvedContractorName) {
         filterParams.contractorName = `%${resolvedContractorName}%`;
-        orConditions.push('obs.assignedContractorName LIKE :contractorName');
+        assignedOrs.push('obs.assignedContractorName LIKE :contractorName');
       }
 
-      // Check involvement in any action log
-      const logOrs: string[] = [];
-      if (filterParams.userId) {
-        logOrs.push('al.performed_by_user_id = :userId');
-      }
-      if (filterParams.contractorId && filterParams.contractorId !== filterParams.userId) {
-        logOrs.push('al.performed_by_user_id = :contractorId');
-      }
-      if (resolvedContractorName) {
-        logOrs.push(
-          'al.previous_contractor LIKE :contractorName',
-          'al.new_contractor LIKE :contractorName',
-          'al.performed_by_user_name LIKE :contractorName',
-        );
-      }
-
-      if (logOrs.length > 0) {
-        orConditions.push(
-          `EXISTS (SELECT 1 FROM observation_action_logs al WHERE al.observation_id = obs.id AND (${logOrs.join(' OR ')}))`,
-        );
+      if (assignedOrs.length > 0) {
+        filterParams.rejectedStatus = ObservationStatus.REJECTED;
+        orConditions.push(`((${assignedOrs.join(' OR ')}) AND obs.status != :rejectedStatus)`);
       }
 
       if (orConditions.length > 0) {
@@ -1465,15 +1504,17 @@ export class ObservationsService implements OnModuleInit {
       }
     }
 
+    this.applyDateRangeFilter(qb, filters.startDate, filters.endDate, filters.range);
+
     const now = new Date();
 
     const observationsList = await qb.getMany();
 
     let thisWeek = 0, lastWeek = 0, thisMonth = 0, lastMonth = 0;
     const contractorMap: Record<string, { id: string; thisWeek: number; lastWeek: number; total: number }> = {};
-    const catMap: Record<string, { total: number; safe: number; unsafe: number }> = {};
+    const catMap: Record<string, { total: number; safe: number; unsafe: number; unsafeOpen: number; unsafeClosed: number }> = {};
     const riskMap: Record<string, number> = { Critical: 0, High: 0, Medium: 0, Low: 0 };
-    let safe = 0, unsafe = 0, activeAssigned = 0;
+    let safe = 0, unsafe = 0, needsAttentionOpen = 0, needsAttentionClosed = 0, activeAssigned = 0;
     const weeklyCounts = [0, 0, 0, 0, 0, 0, 0, 0];
     const bodyPartsMap: Record<string, number> = {};
 
@@ -1493,7 +1534,11 @@ export class ObservationsService implements OnModuleInit {
 
       const isPositive = obs.observationType === ObservationType.POSITIVE;
       if (isPositive) safe++;
-      else unsafe++;
+      else {
+        unsafe++;
+        if (String(obs.status || '').toUpperCase() === ObservationStatus.CLOSED) needsAttentionClosed++;
+        else needsAttentionOpen++;
+      }
 
       if (obs.status === ObservationStatus.ASSIGNED || obs.status === ObservationStatus.ACCEPTED) {
         activeAssigned++;
@@ -1508,10 +1553,14 @@ export class ObservationsService implements OnModuleInit {
       if (days >= 7 && days < 14) contractorMap[contractorName].lastWeek++;
 
       const cat = obs.safetyCategory || 'General';
-      if (!catMap[cat]) catMap[cat] = { total: 0, safe: 0, unsafe: 0 };
+      if (!catMap[cat]) catMap[cat] = { total: 0, safe: 0, unsafe: 0, unsafeOpen: 0, unsafeClosed: 0 };
       catMap[cat].total++;
       if (isPositive) catMap[cat].safe++;
-      else catMap[cat].unsafe++;
+      else {
+        catMap[cat].unsafe++;
+        if (String(obs.status || '').toUpperCase() === ObservationStatus.CLOSED) catMap[cat].unsafeClosed++;
+        else catMap[cat].unsafeOpen++;
+      }
 
       const rawRisk = String(obs.riskLevel || '').toUpperCase().trim();
       let rLevel = 'Low';
@@ -1548,6 +1597,8 @@ export class ObservationsService implements OnModuleInit {
       count: catMap[k].total,
       safe: catMap[k].safe,
       unsafe: catMap[k].unsafe,
+      unsafeOpen: catMap[k].unsafeOpen,
+      unsafeClosed: catMap[k].unsafeClosed,
     })).sort((a, b) => b.count - a.count);
 
     const severity = [
@@ -1588,6 +1639,8 @@ export class ObservationsService implements OnModuleInit {
       weeklyTrend,
       safe,
       unsafe,
+      needsAttentionOpen,
+      needsAttentionClosed,
       activeAssigned,
       positiveRatio: (safe + unsafe) > 0 ? Math.round((safe / (safe + unsafe)) * 100) : 0,
       severity,

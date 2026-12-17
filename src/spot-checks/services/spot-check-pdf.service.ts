@@ -601,8 +601,8 @@ export class SpotCheckPdfService {
                 <td class="lbl">If Hot Work:</td>
                 <td colspan="2">
                   <div style="display: flex; gap: 24px;">
-                    ${renderCheckbox(sc.ifHotWork === 'High Risk - Open Flame', 'High Risk - Open Flame')}
-                    ${renderCheckbox(sc.ifHotWork === 'Low Risk - Spark Spreading', 'Low Risk - Spark Spreading')}
+                    ${renderCheckbox(isHighRiskChecked('Hot work') && (sc.ifHotWork === 'High Risk - Open Flame' || sc.ifHotWork === 'High Risk'), 'High Risk - Open Flame')}
+                    ${renderCheckbox(isHighRiskChecked('Hot work') && (sc.ifHotWork === 'Low Risk - Spark Spreading' || sc.ifHotWork === 'Low Risk'), 'Low Risk - Spark Spreading')}
                   </div>
                 </td>
               </tr>
@@ -784,7 +784,7 @@ export class SpotCheckPdfService {
                   ${renderCheckbox(sc.safetyIssueCreated === 'No', 'No')}
                 </td>
                 <td class="lbl" style="width: 25%;">Safety issue / SPOT ref.</td>
-                <td class="val" style="width: 25%;">${sc.safetyIssueRef || '-'}</td>
+                <td class="val" style="width: 25%;">${sc.safetyIssueRef ? sc.safetyIssueRef.split(',').map((s: string) => s.trim()).filter(Boolean).join(', ') : '-'}</td>
               </tr>
             </tbody>
           </table>

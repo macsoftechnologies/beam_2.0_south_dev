@@ -280,6 +280,10 @@ export class ObservationPdfService {
     const rawResolutionPhotos = this.parseJsonArray(obs.resolutionPhotos);
     const resolvedResolutionPhotos = (await Promise.all(rawResolutionPhotos.map((p) => this.resolveImageAsBase64(p, imageCache)))).filter((b) => !!b);
 
+    // Resolve closure photos to Base64
+    const rawClosurePhotos = this.parseJsonArray(obs.closurePhotos);
+    const resolvedClosurePhotos = (await Promise.all(rawClosurePhotos.map((p) => this.resolveImageAsBase64(p, imageCache)))).filter((b) => !!b);
+
     // Resolve closure digital signature to Base64 if available
     let closureSigBase64 = '';
     if (obs.closureSignature) {
@@ -698,6 +702,16 @@ export class ObservationPdfService {
       <td class="lbl">Closure Comments:</td>
       <td class="val" colspan="3">${finalClosureComments}</td>
     </tr>
+    ${resolvedClosurePhotos && resolvedClosurePhotos.length > 0 ? `
+    <tr>
+      <td class="lbl" style="vertical-align: top;">Closure Evidence (${resolvedClosurePhotos.length}):</td>
+      <td class="val" colspan="3">
+        <div class="photos-grid">
+          ${resolvedClosurePhotos.map((p) => `<img class="item-photo" src="${p}" alt="Closure Photo" />`).join('')}
+        </div>
+      </td>
+    </tr>
+    ` : ''}
   </table>
 
   <!-- Complete Audit Trail History -->

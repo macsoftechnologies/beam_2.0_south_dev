@@ -212,12 +212,36 @@ export class ObservationsController {
   /**
    * Department Close Observation
    * PUT /observations/:id/close
+   * Supports BOTH JSON body AND direct multipart/form-data photo file uploads!
    */
   @Put(':id/close')
+  @UseInterceptors(FilesInterceptor('closurePhotos', 10, observationMulterConfig))
   async closeObservation(
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CloseObservationDto,
+    @UploadedFiles() files?: any[],
   ) {
+    let photosList: string[] = [];
+
+    if (dto.closurePhotos) {
+      if (typeof dto.closurePhotos === 'string') {
+        try {
+          photosList = JSON.parse(dto.closurePhotos);
+        } catch {
+          photosList = [dto.closurePhotos];
+        }
+      } else if (Array.isArray(dto.closurePhotos)) {
+        photosList = dto.closurePhotos;
+      }
+    }
+
+    if (files && files.length > 0) {
+      const uploadedUrls = files.map((file) => `/uploads/observations/${file.filename}`);
+      photosList = [...photosList, ...uploadedUrls];
+    }
+
+    dto.closurePhotos = photosList;
+
     return await this.obsService.closeObservation(id, dto);
   }
 
@@ -245,10 +269,12 @@ export class ObservationsController {
     @Query('userId') userId?: string,
     @Query('userRole') userRole?: string,
     @Query('range') range?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
   ) {
     const cId = contractorId ? parseInt(contractorId, 10) : undefined;
     const uId = userId ? parseInt(userId, 10) : undefined;
-    return await this.obsService.getDashboardStats({ building, contractor, contractorId: cId, userId: uId, userRole, range });
+    return await this.obsService.getDashboardStats({ building, contractor, contractorId: cId, userId: uId, userRole, range, startDate, endDate });
   }
 
   /**
@@ -281,6 +307,9 @@ export class ObservationsController {
     @Query('userId') userId?: string,
     @Query('userRole') userRole?: string,
     @Query('search') search?: string,
+    @Query('range') range?: string,
+    @Query('startDate') startDate?: string,
+    @Query('endDate') endDate?: string,
     @Query('page') page?: string,
     @Query('limit') limit?: string,
   ) {
@@ -299,6 +328,9 @@ export class ObservationsController {
       userId: uId,
       userRole,
       search,
+      range,
+      startDate,
+      endDate,
       page: pageNum,
       limit: limitNum,
     });

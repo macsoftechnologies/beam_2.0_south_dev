@@ -121,6 +121,21 @@ export class CloseObservationDto {
   @IsOptional()
   closureComments?: string;
 
+  @IsArray()
+  @IsOptional()
+  @Transform(({ value }) => {
+    if (typeof value === 'string') {
+      try {
+        const parsed = JSON.parse(value);
+        return Array.isArray(parsed) ? parsed : [parsed];
+      } catch {
+        return [value];
+      }
+    }
+    return value;
+  })
+  closurePhotos?: string[];
+
   @IsString()
   @IsOptional()
   signature?: string;

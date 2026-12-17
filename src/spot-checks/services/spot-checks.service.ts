@@ -60,7 +60,7 @@ export class SpotChecksService implements OnModuleInit {
           \`explain_no_briefing\` TEXT NULL,
           \`chk3_2\` VARCHAR(20) NULL,
           \`safety_issue_created\` VARCHAR(20) NULL,
-          \`safety_issue_ref\` VARCHAR(100) NULL,
+          \`safety_issue_ref\` TEXT NULL,
           \`findings\` TEXT NULL,
           \`corrective_actions\` JSON NULL,
           \`foreman_name\` VARCHAR(255) NULL,
@@ -107,6 +107,9 @@ export class SpotChecksService implements OnModuleInit {
       } catch {}
       try {
         await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` ADD COLUMN \`published_at\` DATETIME NULL;`);
+      } catch {}
+      try {
+        await this.spotCheckRepo.query(`ALTER TABLE \`spot_checks\` MODIFY COLUMN \`safety_issue_ref\` TEXT NULL;`);
       } catch {}
 
       this.logger.log('✅ Spot Checks table auto-initialization check completed successfully.');
@@ -613,29 +616,52 @@ export class SpotChecksService implements OnModuleInit {
    */
   private async resolveOfflineSafetyIssueRef(ref?: string, clientOfflineId?: string): Promise<string | undefined> {
     if (!ref && !clientOfflineId) return ref;
-    const trimmedRef = (ref || '').trim();
-    const offMatch = trimmedRef.match(/^OFFLINE-([A-F0-9]{6})$/i);
-    if (!clientOfflineId && !offMatch) return ref;
+    const refTokens = (ref || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const offlineIds = (clientOfflineId || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const hasOfflineToken = refTokens.some((t) => /^OFFLINE-([A-F0-9]{6})$/i.test(t));
+    if (offlineIds.length === 0 && !hasOfflineToken) return ref;
 
     try {
-      let rows: any[] = [];
-      if (clientOfflineId) {
-        rows = await this.spotCheckRepo.query(
-          `SELECT id, observation_number AS observationNumber FROM observations WHERE client_offline_id = ? LIMIT 1`,
-          [clientOfflineId],
-        );
+      const resolvedTokens: string[] = [];
+      for (let i = 0; i < Math.max(refTokens.length, offlineIds.length); i++) {
+        const token = refTokens[i] || '';
+        const offId = offlineIds[i] || '';
+        const offMatch = token.match(/^OFFLINE-([A-F0-9]{6})$/i);
+        if (!offId && !offMatch) {
+          if (token) resolvedTokens.push(token);
+          continue;
+        }
+        let rows: any[] = [];
+        if (offId) {
+          rows = await this.spotCheckRepo.query(
+            `SELECT id, observation_number AS observationNumber FROM observations WHERE client_offline_id = ? LIMIT 1`,
+            [offId],
+          );
+        }
+        if ((!rows || rows.length === 0) && offMatch) {
+          rows = await this.spotCheckRepo.query(
+            `SELECT id, observation_number AS observationNumber FROM observations WHERE UPPER(RIGHT(client_offline_id, 6)) = ? ORDER BY id DESC LIMIT 1`,
+            [offMatch[1].toUpperCase()],
+          );
+        }
+        if (rows && rows[0]) {
+          resolvedTokens.push(rows[0].observationNumber || `SO-${rows[0].id}`);
+        } else if (token) {
+          resolvedTokens.push(token);
+        }
       }
-      if ((!rows || rows.length === 0) && offMatch) {
-        rows = await this.spotCheckRepo.query(
-          `SELECT id, observation_number AS observationNumber FROM observations WHERE UPPER(RIGHT(client_offline_id, 6)) = ? ORDER BY id DESC LIMIT 1`,
-          [offMatch[1].toUpperCase()],
-        );
-      }
-      if (rows && rows[0]) {
-        return rows[0].observationNumber || `SO-${rows[0].id}`;
+      if (resolvedTokens.length > 0) {
+        return Array.from(new Set(resolvedTokens)).join(', ');
       }
     } catch (err) {
-      this.logger.warn(`Could not resolve offline safetyIssueRef ${trimmedRef}: ${err.message}`);
+      this.logger.warn(`Could not resolve offline safetyIssueRef ${ref}: ${err.message}`);
     }
     return ref;
   }
@@ -648,7 +674,7 @@ export class SpotChecksService implements OnModuleInit {
     if (enforceDraftAccess) {
       assertDraftOwnershipAccess(check.status, check.createdByUserId, requestUserId, 'view');
     }
-    if (check.safetyIssueRef && /^OFFLINE-[A-F0-9]{6}$/i.test(check.safetyIssueRef.trim())) {
+    if (check.safetyIssueRef && /OFFLINE-[A-F0-9]{6}/i.test(check.safetyIssueRef)) {
       const resolvedRef = await this.resolveOfflineSafetyIssueRef(check.safetyIssueRef);
       if (resolvedRef && resolvedRef !== check.safetyIssueRef) {
         check.safetyIssueRef = resolvedRef;

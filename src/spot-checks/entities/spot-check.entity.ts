@@ -130,7 +130,7 @@ export class SpotCheck {
   @Column({ name: 'safety_issue_created', type: 'varchar', length: 20, nullable: true })
   safetyIssueCreated?: string;
 
-  @Column({ name: 'safety_issue_ref', type: 'varchar', length: 100, nullable: true })
+  @Column({ name: 'safety_issue_ref', type: 'text', nullable: true })
   safetyIssueRef?: string;
 
   @Column({ name: 'findings', type: 'text', nullable: true })
